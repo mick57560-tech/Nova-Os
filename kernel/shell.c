@@ -112,28 +112,168 @@ static void c_clavier(int a, char **v) {
     else { kprintf("usage : clavier fr|us\n"); return; }
     kprintf("Disposition : %s\n", v[1]);
 }
-static void c_ls(int a, char **v) { (void)a; (void)v; ramfs_list(); }
+/* ---------------- fichiers (HermèsFS) ---------------- */
+static int fs_err(const char *cmd, const char *arg, int r) {
+    if (r < 0) kprintf("%s : %s : %s\n", cmd, arg, fs_strerror(r));
+    return r < 0;
+}
+static void fmt_date(u32 t, char *b, size_t n) {
+    struct rtc_time d; time_from_unix(t, &d);
+    snprintf(b, n, "%02d/%02d/%04d %02d:%02d", d.day, d.mon, d.year, d.hour, d.min);
+}
+static void fmt_size(u32 n, char *b, size_t sz) {
+    if (n < 10240) snprintf(b, sz, "%u o", n);
+    else if (n < 10u << 20) snprintf(b, sz, "%u Kio", n >> 10);
+    else snprintf(b, sz, "%u Mio", n >> 20);
+}
+static void c_ls(int a, char **v) {
+    const char *path = a > 1 ? v[1] : ".";
+    struct fs_stat st; char path2[160];
+    if (fs_err("ls", path, fs_stat(path, &st))) return;
+    if (st.type != FS_DIR) {
+        char d[24], z[16]; fmt_date(st.mtime, d, sizeof d); fmt_size(st.size, z, sizeof z);
+        kprintf("  %-28s %10s  %s\n", path, z, d); return;
+    }
+    struct fs_dirent e; int nf = 0, nd = 0; u32 total = 0;
+    for (u32 i = 0; fs_readdir(st.ino, i, &e) == 1; i++) {
+        char name[29]; memcpy(name, e.name, 28); name[28] = 0;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        snprintf(path2, sizeof path2, "%s/%s", path, name);
+        struct fs_stat es; if (fs_stat(path2, &es)) continue;
+        char d[24], z[16]; fmt_date(es.mtime, d, sizeof d);
+        if (es.type == FS_DIR) {
+            nd++; console_set_color(9, 0); kprintf("  %s/", name); console_set_color(7, 0);
+            kprintf("%*s %10s  %s\n", 27 - utf8_chars(name), "", "<dossier>", d);
+        } else {
+            nf++; total += es.size; fmt_size(es.size, z, sizeof z);
+            kprintf("  %s%*s %10s  %s\n", name, 28 - utf8_chars(name), "", z, d);
+        }
+    }
+    kprintf("%d dossier(s), %d fichier(s), %u octets\n", nd, nf, total);
+}
 static void c_cat(int a, char **v) {
-    if (a < 2) { kprintf("usage : cat <fichier>\n"); return; }
-    const char *d = ramfs_read(v[1], NULL);
-    if (!d) { kprintf("cat : %s : fichier introuvable\n", v[1]); return; }
-    console_write(d);
-    if (*d && d[strlen(d) - 1] != '\n') console_putc('\n');
+    if (a < 2) { kprintf("usage : cat <fichier>...\n"); return; }
+    static char buf[1024];
+    for (int i = 1; i < a; i++) {
+        u32 ino; if (fs_err("cat", v[i], fs_lookup(v[i], &ino))) continue;
+        u32 off = 0; int n; char last = '\n';
+        while ((n = fs_read(ino, off, buf, sizeof buf - 1)) > 0) {
+            buf[n] = 0; console_write(buf); off += (u32)n; last = buf[n - 1];
+        }
+        if (fs_err("cat", v[i], n)) continue;
+        if (last != '\n') console_putc('\n');
+    }
 }
 static void write_cmd(int a, char **v, int append) {
     if (a < 3) { kprintf("usage : %s <fichier> <texte...>\n", v[0]); return; }
     char buf[LINE]; int p = 0;
     for (int i = 2; i < a; i++) p += snprintf(buf + p, sizeof buf - p, i > 2 ? " %s" : "%s", v[i]);
-    if (p < LINE - 1) buf[p++] = '\n';
-    buf[p] = 0;
-    int r = ramfs_write(v[1], buf, (size_t)p, append);
-    if (r) kprintf("%s : échec (%d)\n", v[0], r);
+    if (p > LINE - 2) p = LINE - 2;
+    buf[p++] = '\n'; buf[p] = 0;
+    fs_err(v[0], v[1], fs_write_file(v[1], buf, (u32)p, append));
 }
 static void c_ecrire(int a, char **v) { write_cmd(a, v, 0); }
 static void c_ajouter(int a, char **v) { write_cmd(a, v, 1); }
 static void c_rm(int a, char **v) {
-    if (a < 2) { kprintf("usage : rm <fichier>\n"); return; }
-    if (ramfs_remove(v[1])) kprintf("rm : %s : fichier introuvable\n", v[1]);
+    if (a < 2) { kprintf("usage : rm <fichier|dossier vide>...\n"); return; }
+    for (int i = 1; i < a; i++) fs_err("rm", v[i], fs_unlink(v[i]));
+}
+static void c_mkdir(int a, char **v) {
+    if (a < 2) { kprintf("usage : mkdir <dossier>...\n"); return; }
+    for (int i = 1; i < a; i++) fs_err("mkdir", v[i], fs_create(v[i], FS_DIR));
+}
+static void c_cd(int a, char **v) { const char *p = a > 1 ? v[1] : "/"; fs_err("cd", p, fs_chdir(p)); }
+static void c_pwd(int a, char **v) { (void)a; (void)v; char b[256]; fs_getcwd(b, sizeof b); kprintf("%s\n", b); }
+static void c_mv(int a, char **v) {
+    if (a != 3) { kprintf("usage : mv <source> <destination>\n"); return; }
+    fs_err("mv", v[1], fs_rename(v[1], v[2]));
+}
+static void c_cp(int a, char **v) {
+    if (a != 3) { kprintf("usage : cp <fichier> <copie>\n"); return; }
+    struct fs_stat st; u32 dst;
+    if (fs_err("cp", v[1], fs_stat(v[1], &st))) return;
+    if (st.type == FS_DIR) { fs_err("cp", v[1], -4); return; }
+    if (fs_err("cp", v[2], fs_write_file(v[2], "", 0, 0))) return;
+    if (fs_err("cp", v[2], fs_lookup(v[2], &dst))) return;
+    if (dst == st.ino) return;
+    static char buf[4096]; u32 off = 0; int n;
+    while ((n = fs_read(st.ino, off, buf, sizeof buf)) > 0) {
+        int w = fs_write(dst, off, buf, (u32)n);
+        if (fs_err("cp", v[2], w)) return;
+        off += (u32)n;
+    }
+    fs_err("cp", v[1], n);
+}
+static int visible_entries(u32 ino) {
+    struct fs_dirent e; int n = 0;
+    for (u32 i = 0; fs_readdir(ino, i, &e) == 1; i++)
+        if (strncmp(e.name, ".", 28) && strncmp(e.name, "..", 28)) n++;
+    return n;
+}
+static void tree(const char *path, u32 ino, int depth, u32 last_mask, int *nd, int *nf) {
+    struct fs_dirent e; char sub[256];
+    int total = visible_entries(ino), k = 0;
+    for (u32 i = 0; fs_readdir(ino, i, &e) == 1; i++) {
+        char name[29]; memcpy(name, e.name, 28); name[28] = 0;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        int last = ++k == total;
+        snprintf(sub, sizeof sub, "%s/%s", path, name);
+        struct fs_stat st; if (fs_stat(sub, &st)) continue;
+        for (int d = 0; d < depth; d++) kprintf(last_mask & (1u << d) ? "    " : "│   ");
+        kprintf(last ? "└── " : "├── ");
+        if (st.type == FS_DIR) {
+            (*nd)++; console_set_color(9, 0); kprintf("%s/\n", name); console_set_color(7, 0);
+            if (depth < 16) tree(sub, st.ino, depth + 1, last_mask | (last ? 1u << depth : 0), nd, nf);
+        } else { (*nf)++; kprintf("%s\n", name); }
+    }
+}
+static void c_arbre(int a, char **v) {
+    const char *p = a > 1 ? v[1] : ".";
+    struct fs_stat st; if (fs_err("arbre", p, fs_stat(p, &st))) return;
+    if (st.type != FS_DIR) { fs_err("arbre", p, -3); return; }
+    int nd = 0, nf = 0;
+    console_set_color(9, 0); kprintf("%s\n", p); console_set_color(7, 0);
+    tree(p, st.ino, 0, 0, &nd, &nf);
+    kprintf("%d dossier(s), %d fichier(s)\n", nd, nf);
+}
+static void c_df(int a, char **v) {
+    (void)a; (void)v;
+    struct fs_usage u; fs_usage(&u);
+    if (!fs_mounted()) { kprintf("Aucun disque monté.\n"); return; }
+    u32 tot = u.total_blocks * (u.block_size / 1024), fr = u.free_blocks * (u.block_size / 1024);
+    kprintf("Disque %s « %s » (HermèsFS%s)\n", u.device, u.label, u.volatile_ ? ", en mémoire : VOLATIL" : "");
+    kprintf("  Espace : %u Kio utilisés / %u Kio (%u%% libre)\n", tot - fr, tot, tot ? fr * 100 / tot : 0);
+    kprintf("  Inœuds : %u utilisés / %u\n", u.total_inodes - u.free_inodes, u.total_inodes);
+    kprintf("  Cache  : %u lectures, %u%% servies depuis la mémoire\n", u.cache_reads, u.cache_reads ? u.cache_hits * 100 / u.cache_reads : 0);
+}
+static void c_disques(int a, char **v) {
+    (void)a; (void)v;
+    struct blkdev *d; int n = 0;
+    for (int i = 0; (d = blkdev_at(i)); i++, n++) {
+        char z[16]; u32 mib = d->sectors / 2048; snprintf(z, sizeof z, "%u Mio", mib);
+        kprintf("  %-5s %10s  %-28s%s\n", d->name, z, d->model, !strcmp(d->name, fs_device()) ? "  [monté]" : "");
+    }
+    if (!n) kprintf("Aucun disque détecté.\n");
+}
+static int boot_disk(struct blkdev *d) {
+    static u8 sec[512];
+    return d->read(d, 0, 1, sec) == 0 && sec[510] == 0x55 && sec[511] == 0xAA;
+}
+static void c_formater(int a, char **v) {
+    if (a < 2) { kprintf("usage : formater <disque> [nom]   (voir « disques »)\n"); return; }
+    struct blkdev *d = blkdev_get(v[1]);
+    if (!d) { kprintf("formater : disque « %s » introuvable\n", v[1]); return; }
+    if (boot_disk(d)) { kprintf("formater : %s contient un secteur d'amorçage, refusé (disque système ?)\n", v[1]); return; }
+    kprintf("Formatage de %s (%u Mio) en HermèsFS...\n", d->name, d->sectors / 2048);
+    int r = fs_format(d, a > 2 ? v[2] : "hermes");
+    if (fs_err("formater", v[1], r)) return;
+    kprintf("Terminé : %s est monté, ses fichiers survivront à l'extinction.\n", d->name);
+}
+static void c_monter(int a, char **v) {
+    if (a < 2) { kprintf("usage : monter <disque>\n"); return; }
+    struct blkdev *d = blkdev_get(v[1]);
+    if (!d) { kprintf("monter : disque « %s » introuvable\n", v[1]); return; }
+    if (!fs_err("monter", v[1], fs_mount(d))) kprintf("%s monté.\n", d->name);
 }
 static void c_calc(int a, char **v) {
     if (a != 4) { kprintf("usage : calc <a> <+|-|*|/|%%> <b>\n"); return; }
@@ -169,10 +309,24 @@ static void c_test(int a, char **v) {
     CHECK(fa && fb && fa != fb && ((u32)fa & 0xFFF) == 0 && mem_free_frames() == fr0 - 2, "allocation de pages physiques");
     frame_free(fa); frame_free(fb);
     CHECK(mem_free_frames() == fr0, "libération de pages physiques");
-    ramfs_write("t.tmp", "abc", 3, 0); ramfs_write("t.tmp", "def", 3, 1);
-    size_t l; const char *d = ramfs_read("t.tmp", &l);
-    CHECK(d && l == 6 && !strcmp(d, "abcdef"), "ramfs : écriture + ajout");
-    CHECK(ramfs_remove("t.tmp") == 0 && !ramfs_read("t.tmp", NULL), "ramfs : suppression");
+    if (fs_mounted()) {
+        struct fs_usage u0; fs_usage(&u0);
+        static char big[20000]; char rb[16]; u32 ino; struct fs_stat st;
+        for (u32 i = 0; i < sizeof big; i++) big[i] = (char)('a' + i % 26);
+        int ok = fs_create("/.autotest", FS_DIR) == 0 && fs_create("/.autotest/sous", FS_DIR) == 0;
+        ok = ok && fs_write_file("/.autotest/sous/f", "abc", 3, 0) == 0 && fs_write_file("/.autotest/sous/f", "def", 3, 1) == 0;
+        ok = ok && fs_lookup("/.autotest/sous/../sous/./f", &ino) == 0 && fs_read(ino, 0, rb, 16) == 6 && !memcmp(rb, "abcdef", 6);
+        CHECK(ok, "fichiers : dossiers, chemins, écriture + ajout");
+        ok = fs_write_file("/.autotest/gros", big, sizeof big, 0) == 0 && fs_stat("/.autotest/gros", &st) == 0 && st.size == sizeof big;
+        ok = ok && fs_read(st.ino, 16383, rb, 4) == 4 && rb[0] == (char)('a' + 16383 % 26) && rb[3] == (char)('a' + 16386 % 26);
+        CHECK(ok, "fichiers : 20 Ko sur plusieurs blocs, lecture à cheval");
+        ok = fs_rename("/.autotest/sous/f", "/.autotest/g") == 0 && fs_lookup("/.autotest/g", &ino) == 0 && fs_lookup("/.autotest/sous/f", &ino) == -1;
+        CHECK(ok, "fichiers : déplacement (mv)");
+        CHECK(fs_unlink("/.autotest") == -5 && fs_create("/.autotest/g", FS_FILE) == -2, "fichiers : erreurs dossier non vide / existe déjà");
+        ok = !fs_unlink("/.autotest/g") && !fs_unlink("/.autotest/gros") && !fs_unlink("/.autotest/sous") && !fs_unlink("/.autotest");
+        struct fs_usage u1; fs_usage(&u1);
+        CHECK(ok && u1.free_blocks == u0.free_blocks && u1.free_inodes == u0.free_inodes, "fichiers : suppression, aucun bloc perdu");
+    }
     u32 t0 = timer_ticks(); sleep_ms(100); u32 dt = timer_ticks() - t0;
     CHECK(dt >= 9 && dt <= 12, "minuterie PIT : sommeil de 100 ms");
     CHECK(paging_enabled(), "pagination activée (CR0.PG)");
@@ -282,11 +436,21 @@ static const struct cmd cmds[] = {
     { "echo",       "<texte>",        "affiche un texte",                   c_echo },
     { "couleur",    "<t> [f]",        "change les couleurs (0-15)",         c_couleur },
     { "clavier",    "fr|us",          "disposition du clavier",             c_clavier },
-    { "ls",         "",               "liste les fichiers",                 c_ls },
+    { "ls",         "[chemin]",       "liste un dossier",                   c_ls },
     { "cat",        "<fichier>",      "affiche un fichier",                 c_cat },
     { "ecrire",     "<f> <texte>",    "écrit un fichier",                   c_ecrire },
     { "ajouter",    "<f> <texte>",    "ajoute à la fin d'un fichier",       c_ajouter },
-    { "rm",         "<fichier>",      "supprime un fichier",                c_rm },
+    { "rm",         "<chemin>",       "supprime un fichier/dossier vide",   c_rm },
+    { "mkdir",      "<dossier>",      "crée un dossier",                    c_mkdir },
+    { "cd",         "[dossier]",      "change de dossier",                  c_cd },
+    { "pwd",        "",               "affiche le dossier courant",         c_pwd },
+    { "mv",         "<src> <dst>",    "déplace ou renomme",                 c_mv },
+    { "cp",         "<src> <dst>",    "copie un fichier",                   c_cp },
+    { "arbre",      "[dossier]",      "arborescence",                       c_arbre },
+    { "df",         "",               "espace disque",                      c_df },
+    { "disques",    "",               "liste les disques",                  c_disques },
+    { "formater",   "<disque> [nom]", "prépare un disque en HermèsFS",      c_formater },
+    { "monter",     "<disque>",       "monte un disque HermèsFS",           c_monter },
     { "calc",       "<a> <op> <b>",   "calculatrice entière",               c_calc },
     { "attendre",   "[ms]",           "pause",                              c_attendre },
     { "test",       "",               "autotests du noyau",                 c_test },
@@ -303,7 +467,10 @@ static const struct cmd cmds[] = {
 void shell_run(void) {
     char line[LINE]; char *argv[MAXARGS];
     for (;;) {
+        char cwdb[128]; fs_getcwd(cwdb, sizeof cwdb);
         console_set_color(10, 0); kprintf("hermès");
+        console_set_color(7, 0);  kprintf(":");
+        console_set_color(9, 0);  kprintf("%s", cwdb);
         console_set_color(7, 0);  kprintf("> ");
         read_line(line);
         if (line[0] && (hist_count == 0 || strcmp(history[(hist_count - 1) % HIST], line)))

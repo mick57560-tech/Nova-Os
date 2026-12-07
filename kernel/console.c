@@ -63,7 +63,9 @@ static u8 to_cp437(u32 cp) {
         {0x2550,0xCD},{0x2551,0xBA},{0x2554,0xC9},{0x2557,0xBB},{0x255A,0xC8},{0x255D,0xBC},
         {0x2500,0xC4},{0x2502,0xB3},{0x250C,0xDA},{0x2510,0xBF},{0x2514,0xC0},{0x2518,0xD9},
         {0x2588,0xDB},{0x2591,0xB0},{0x2592,0xB1},{0x2593,0xB2},{0x25BA,0x10},{0x2022,0x07},
-        {0x2192,0x1A},{0x2713,0xFB},{0x00C0,'A'},{0x00C8,'E'},{0x20AC,'E'},
+        {0x2192,0x1A},{0x2713,0xFB},{0x00C0,'A'},{0x20AC,'E'},
+        {0x251C,0xC3},{0x2524,0xB4},{0x252C,0xC2},{0x2534,0xC1},{0x253C,0xC5},
+        {0x00C8,0x9E},{0x0153,0x9F},                 /* È et œ : glyphes ajoutés à la police */
     };
     if (cp < 0x80) return (u8)cp;
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].u == cp) return t[i].c;
@@ -110,7 +112,38 @@ void console_clear(void) {
     serial_putc('\033'); serial_putc('['); serial_putc('H');
 }
 void console_set_color(u8 fg, u8 bg) { color = (u8)((bg & 0x0F) << 4 | (fg & 0x0F)); }
-void console_init(void) { console_clear(); }
+/* ---- police VGA : ajoute « È » (case 0x9E) et « œ » (case 0x9F) ----
+ * La police 8x16 vit dans le plan 2 de la mémoire VGA ; on la rend
+ * accessible en 0xA0000, on la modifie, puis on rétablit le mode texte. */
+static void font_access(int on) {
+    if (on) {
+        outw(0x3C4, 0x0402); outw(0x3C4, 0x0704);     /* écriture plan 2, adressage séquentiel */
+        outw(0x3CE, 0x0204); outw(0x3CE, 0x0005); outw(0x3CE, 0x0406);  /* lecture plan 2, A0000 */
+    } else {
+        outw(0x3C4, 0x0302); outw(0x3C4, 0x0304);
+        outw(0x3CE, 0x0004); outw(0x3CE, 0x1005); outw(0x3CE, 0x0E06);  /* retour au mode texte */
+    }
+}
+static u8 mirror(u8 b) { u8 r = 0; for (int i = 0; i < 8; i++) if (b & (1 << i)) r |= (u8)(0x80 >> i); return r; }
+static void font_patch(void) {
+    volatile u8 *font = (volatile u8 *)0xA0000;      /* 32 octets par caractère */
+    u8 E[16], Eacute[16], o[16], g[16];
+    font_access(1);
+    for (int r = 0; r < 16; r++) { E[r] = font['E' * 32 + r]; Eacute[r] = font[0x90 * 32 + r]; o[r] = font['o' * 32 + r]; }
+    /* È = É dont seul l'accent (lignes au-dessus de la première ligne vide) est
+     * retourné horizontalement : l'accent aigu devient grave, le corps abaissé est gardé */
+    int acc = -1;
+    for (int r = 1; r < 8; r++) if (!Eacute[r] && Eacute[r - 1]) { acc = r; break; }
+    for (int r = 0; r < 16; r++) g[r] = acc < 0 ? E[r] : r < acc ? mirror(Eacute[r]) : Eacute[r];
+    for (int r = 0; r < 16; r++) font[0x9E * 32 + r] = g[r];
+    /* œ : dessin sur 7 lignes, aligné sur la hauteur du « o » de la police */
+    static const u8 oe[7] = { 0x6C, 0x92, 0x92, 0x9E, 0x90, 0x92, 0x6C };
+    int top = 0; while (top < 16 && !o[top]) top++;
+    if (top > 9) top = 7;
+    for (int r = 0; r < 16; r++) font[0x9F * 32 + r] = (r >= top && r < top + 7) ? oe[r - top] : 0;
+    font_access(0);
+}
+void console_init(void) { font_patch(); console_clear(); }
 void console_reserve_top(int n, u8 attr) {
     u32 f = irq_save();
     for (int i = top * COLS; i < n * COLS; i++) VGA[i] = (u16)(attr << 8 | ' ');

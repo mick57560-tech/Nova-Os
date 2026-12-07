@@ -14,7 +14,7 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.2.0"
+#define HERMES_VERSION "0.3.0"
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -34,6 +34,7 @@ void  *memcpy(void *d, const void *s, size_t n);
 void  *memmove(void *d, const void *s, size_t n);
 int    memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
+size_t strnlen(const char *s, size_t max);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
 char  *strncpy(char *d, const char *s, size_t n);
@@ -80,6 +81,8 @@ u32  timer_hz(void);
 void sleep_ms(u32 ms);
 struct rtc_time { int sec, min, hour, day, mon, year; };
 void rtc_read(struct rtc_time *t);
+u32  time_unix(void);                       /* secondes depuis 1970 (UTC) */
+void time_from_unix(u32 t, struct rtc_time *out);
 
 /* ---- entrée (clavier + série) ---- */
 void keyboard_init(void);
@@ -101,12 +104,46 @@ void *kmalloc(size_t n);
 void  kfree(void *p);
 void  heap_stats(u32 *used, u32 *free_, u32 *blocks);
 
-/* ---- système de fichiers en mémoire ---- */
-void ramfs_init(void);
-int  ramfs_write(const char *name, const char *data, size_t len, int append);
-const char *ramfs_read(const char *name, size_t *len);
-int  ramfs_remove(const char *name);
-void ramfs_list(void);
+/* ---- périphériques de blocs (secteurs de 512 octets) ---- */
+struct blkdev {
+    char name[8]; char model[41]; u32 sectors; int volatile_;
+    int (*read)(struct blkdev *, u32 lba, u32 count, void *buf);
+    int (*write)(struct blkdev *, u32 lba, u32 count, const void *buf);
+    void *priv;
+};
+void ata_init(void);
+int  blkdev_register(struct blkdev *d);
+struct blkdev *blkdev_get(const char *name);
+struct blkdev *blkdev_at(int i);
+struct blkdev *ramdisk_create(const char *name, u32 sectors);
+
+/* ---- HermèsFS (codes d'erreur négatifs : voir fs_strerror) ---- */
+#define FS_FILE 1
+#define FS_DIR  2
+#define FS_NAME_MAX 27
+struct fs_stat   { u32 ino; u16 type; u16 links; u32 size; u32 mtime; u32 blocks; };
+struct fs_dirent { u32 ino; char name[28]; };
+struct fs_usage  { u32 total_blocks, free_blocks, total_inodes, free_inodes, block_size;
+                   u32 cache_reads, cache_hits; int volatile_; char label[32]; char device[8]; };
+void fs_init(void);
+int  fs_format(struct blkdev *d, const char *label);
+int  fs_mount(struct blkdev *d);
+int  fs_mounted(void);
+const char *fs_device(void);
+int  fs_lookup(const char *path, u32 *ino);
+int  fs_stat(const char *path, struct fs_stat *st);
+int  fs_create(const char *path, int type);
+int  fs_read(u32 ino, u32 off, void *buf, u32 n);
+int  fs_write(u32 ino, u32 off, const void *buf, u32 n);
+int  fs_truncate(u32 ino);
+int  fs_write_file(const char *path, const void *data, u32 n, int append);
+int  fs_unlink(const char *path);
+int  fs_rename(const char *from, const char *to);
+int  fs_readdir(u32 dir_ino, u32 index, struct fs_dirent *e);  /* 1 = entrée, 0 = fin */
+int  fs_chdir(const char *path);
+void fs_getcwd(char *buf, size_t n);
+void fs_usage(struct fs_usage *u);
+const char *fs_strerror(int e);
 
 /* ---- mémoire virtuelle ---- */
 void paging_init(void);

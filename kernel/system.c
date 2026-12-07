@@ -29,6 +29,7 @@ void sys_poweroff(void) {
     outw(0x604, 0x2000);                       /* QEMU (q35/piix ACPI) */
     outw(0xB004, 0x2000);                      /* Bochs / anciens QEMU */
     outw(0x4004, 0x3400);                      /* VirtualBox */
+    sti(); for (int i = 0; i < 50; i++) hlt();  /* l'extinction de l'émulateur est asynchrone */
     kprintf("Extinction ACPI non supportée : vous pouvez couper l'alimentation.\n");
     cli(); for (;;) hlt();
 }

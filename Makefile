@@ -36,11 +36,25 @@ $(B)/hermes.img: $(B)/boot.bin $(B)/kernel.bin
 	truncate -s %512 $@
 	@echo "Image prête : $@ ($$(stat -c %s $@) octets)"
 
-run: $(B)/hermes.img
-	qemu-system-i386 -drive format=raw,file=$< -serial stdio
+# Disque de données HermèsFS (32 Mio), conservé entre les compilations
+DISQUE  := disque.img
+QEMU    := qemu-system-i386 -drive format=raw,file=$(B)/hermes.img \
+           -drive format=raw,file=$(DISQUE),index=1
 
-run-serial: $(B)/hermes.img
-	qemu-system-i386 -drive format=raw,file=$< -display none -serial stdio
+$(DISQUE):
+	python3 tools/hmfs.py formater $@ 32 hermes
+	python3 tools/hmfs.py mkdir $@ /documents
+	python3 tools/hmfs.py mettre $@ README.md /documents/README.md
+	printf 'Bienvenue sur le disque persistant de Herm\303\250s OS !\nCe fichier a \303\251t\303\251 d\303\251pos\303\251 depuis le PC par tools/hmfs.py.\n' > $(B)/bienvenue.txt
+	python3 tools/hmfs.py mettre $@ $(B)/bienvenue.txt /bienvenue.txt
+
+disque: $(DISQUE)
+
+run: $(B)/hermes.img | $(DISQUE)
+	$(QEMU) -serial stdio
+
+run-serial: $(B)/hermes.img | $(DISQUE)
+	$(QEMU) -display none -serial stdio
 
 test: $(B)/hermes.img
 	python3 tests/run_tests.py $<
@@ -48,4 +62,4 @@ test: $(B)/hermes.img
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial test clean
+.PHONY: all disque run run-serial test clean

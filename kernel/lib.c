@@ -15,6 +15,7 @@ int memcmp(const void *x, const void *y, size_t n) {
     return 0;
 }
 size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+size_t strnlen(const char *s, size_t max) { size_t n = 0; while (n < max && s[n]) n++; return n; }
 int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (u8)*a - (u8)*b; }
 int strncmp(const char *a, const char *b, size_t n) {
     for (; n; n--, a++, b++) { if (*a != *b) return (u8)*a - (u8)*b; if (!*a) return 0; }
@@ -72,6 +73,7 @@ int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap) {
         fmt++;
         int zero = 0, left = 0, width = 0, lng = 0;
         while (*fmt == '0' || *fmt == '-') { if (*fmt == '0') zero = 1; else left = 1; fmt++; }
+        if (*fmt == '*') { width = va_arg(ap, int); if (width < 0) width = 0; fmt++; }
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
         while (*fmt == 'l') { lng++; fmt++; }
         switch (*fmt) {

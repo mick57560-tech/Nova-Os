@@ -32,7 +32,18 @@ void kmain(void) {
     paging_init();       ok("mémoire virtuelle : pagination, page 0 protégée");
     timer_init(100);     ok("minuterie PIT à 100 Hz");
     keyboard_init();     ok("clavier PS/2 (AZERTY) + entrée série");
-    ramfs_init();        ok("système de fichiers en mémoire");
+    ata_init();
+    {
+        char b[96]; int n = 0; while (blkdev_at(n)) n++;
+        snprintf(b, sizeof b, "disques ATA : %d détecté(s)", n); ok(b);
+    }
+    fs_init();
+    {
+        struct fs_usage u; fs_usage(&u); char b[96];
+        if (u.volatile_) snprintf(b, sizeof b, "fichiers : aucun disque HermèsFS, disque en mémoire (volatil)");
+        else snprintf(b, sizeof b, "fichiers : HermèsFS « %s » monté depuis %s", u.label, u.device);
+        ok(b);
+    }
     tasking_init();      ok("multitâche préemptif (tourniquet, 10 ms)");
     sti();
     kprintf("\nTapez « aide » pour commencer.\n\n");
