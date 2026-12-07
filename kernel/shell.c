@@ -12,20 +12,21 @@ static void erase_chars(int n) { while (n-- > 0) console_putc('\b'); }
 static int  utf8_chars(const char *s) { int n = 0; for (; *s; s++) if (((u8)*s & 0xC0) != 0x80) n++; return n; }
 
 /* Lecture d'une ligne avec effacement (UTF-8) et historique (flèches haut/bas) */
-static void read_line(char *buf) {
+static int read_line_max(char *buf, int max) {
     int len = 0, hpos = hist_count;
     buf[0] = 0;
     for (;;) {
         int c = input_getc();
-        if (c == '\n') { console_putc('\n'); buf[len] = 0; return; }
+        if (c < 0) { buf[0] = 0; return -1; }                       /* lecteur arrêté */
+        if (c == '\n') { console_putc('\n'); buf[len] = 0; return len; }
         if (c == '\b') {
             if (!len) continue;
             do len--; while (len > 0 && ((u8)buf[len] & 0xC0) == 0x80);
             buf[len] = 0; console_putc('\b');
             continue;
         }
-        if (c == 3) { kprintf("^C\n"); buf[0] = 0; return; }       /* Ctrl+C */
-        if (c == 12) { console_clear(); buf[0] = 0; return; }       /* Ctrl+L */
+        if (c == 3) { kprintf("^C\n"); buf[0] = 0; return 0; }     /* Ctrl+C */
+        if (c == 12) { console_clear(); buf[0] = 0; return 0; }     /* Ctrl+L */
         if (c == 27) {
             int c2 = input_getc(); if (c2 != '[') continue;
             int c3 = input_getc();
@@ -35,14 +36,23 @@ static void read_line(char *buf) {
             if (np == hpos) continue;
             hpos = np;
             erase_chars(utf8_chars(buf));
-            if (hpos == hist_count) buf[0] = 0; else strncpy(buf, history[hpos % HIST], LINE - 1);
+            if (hpos == hist_count) buf[0] = 0; else { strncpy(buf, history[hpos % HIST], (size_t)max - 1); buf[max - 1] = 0; }
             len = (int)strlen(buf); console_write(buf);
             continue;
         }
-        if ((c < 32 && c != '\t') || len >= LINE - 1) continue;
+        if ((c < 32 && c != '\t') || len >= max - 1) continue;
         buf[len++] = (char)c; buf[len] = 0;
         console_putc((char)c);
     }
+}
+static void read_line(char *buf) { read_line_max(buf, LINE); }
+
+/* Lecture d'une ligne pour un programme : renvoie sa longueur avec « \n », -1 si interrompu */
+int tty_read_line(char *buf, int max) {
+    int n = read_line_max(buf, max - 1);
+    if (n < 0) return -1;
+    buf[n++] = '\n'; buf[n] = 0;
+    return n;
 }
 
 static int split(char *s, char **argv) {
@@ -355,9 +365,10 @@ static void c_ps(int a, char **v) {
     (void)a; (void)v;
     struct task t[32]; int n = task_list(t, 32);
     u32 total = timer_ticks(); if (!total) total = 1;
-    kprintf("  PID  NOM              ÉTAT       CPU\n");
+    kprintf("  PID  NOM              TYPE         ÉTAT       CPU\n");
     for (int i = 0; i < n; i++)
-        kprintf("  %3d  %-16s %-10s %3u%%\n", t[i].id, t[i].name, state_name(t[i].state), t[i].cpu_ticks * 100 / total);
+        kprintf("  %3d  %-16s %-12s %-10s %3u%%\n", t[i].id, t[i].name, t[i].user ? "programme" : "noyau",
+                state_name(t[i].state), t[i].cpu_ticks * 100 / total);
     kprintf("%d tâche(s), tâche courante : %d\n", n, task_current_id());
 }
 
@@ -464,9 +475,41 @@ static const struct cmd cmds[] = {
     { 0, 0, 0, 0 }
 };
 
+/* Lance /bin/<nom> (ou un chemin) ; « & » à la fin : en arrière-plan */
+static int run_program(int argc, char **argv) {
+    char path[160];
+    int bg = argc > 1 && !strcmp(argv[argc - 1], "&");
+    if (bg) argc--;
+    if (strchr(argv[0], '/')) strncpy(path, argv[0], sizeof path - 1), path[sizeof path - 1] = 0;
+    else snprintf(path, sizeof path, "/bin/%s", argv[0]);
+    struct fs_stat st;
+    if (fs_stat(path, &st) || st.type != FS_FILE) return 0;
+    int pid = process_spawn(path, argc, argv);
+    if (pid < 0) { kprintf("%s : %s\n", argv[0], proc_strerror(pid)); return 1; }
+    if (bg) { kprintf("[%d] %s lancé en arrière-plan\n", pid, argv[0]); return 1; }
+    int code = 0;
+    task_set_foreground(pid);
+    task_wait(pid, &code);
+    task_set_foreground(-1);
+    if (code == -2) kprintf("^C [%d] %s interrompu\n", pid, argv[0]);
+    else if (code > 0) kprintf("[%d] %s terminé avec le code %d\n", pid, argv[0], code);
+    return 1;
+}
+
+static void report_finished(void) {
+    int pid, code; char name[16];
+    while (task_collect(&pid, name, &code)) {
+        if (code == -1) continue;                        /* faute : déjà signalée */
+        kprintf("[%d] %s terminé%s", pid, name, code == -2 ? " (arrêté)" : "");
+        if (code > 0) kprintf(" avec le code %d", code);
+        kprintf("\n");
+    }
+}
+
 void shell_run(void) {
     char line[LINE]; char *argv[MAXARGS];
     for (;;) {
+        report_finished();
         char cwdb[128]; fs_getcwd(cwdb, sizeof cwdb);
         console_set_color(10, 0); kprintf("hermès");
         console_set_color(7, 0);  kprintf(":");
@@ -480,6 +523,6 @@ void shell_run(void) {
         const struct cmd *c = cmds;
         while (c->name && strcmp(c->name, argv[0])) c++;
         if (c->name) c->fn(argc, argv);
-        else kprintf("%s : commande inconnue (tapez « aide »)\n", argv[0]);
+        else if (!run_program(argc, argv)) kprintf("%s : commande inconnue (tapez « aide », ou « ls /bin »)\n", argv[0]);
     }
 }

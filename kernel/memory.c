@@ -82,7 +82,7 @@ void mem_init(void) {
         total_kb += (u32)(e[i].len >> 10);
     }
     if (count == 0) panic("carte mémoire BIOS absente");
-    if (top > 0x100000000ULL) top = 0x100000000ULL;
+    if (top > USER_BASE) top = USER_BASE;            /* le noyau voit 1 Gio en identité */
     nframes = (u32)(top / PAGE);
     bitmap = (u8 *)BITMAP_AT;
     u32 bm_bytes = (nframes + 7) / 8;

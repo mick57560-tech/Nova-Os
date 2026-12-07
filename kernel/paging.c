@@ -15,6 +15,7 @@ void paging_init(void) {
     page_dir[0] = (u32)first_table | P_PRESENT | P_RW;
     /* Reste de la RAM : grandes pages de 4 Mio en identité */
     u32 top_4m = (mem_total_frames() + 1023) / 1024;
+    if (top_4m > USER_BASE >> 22) top_4m = USER_BASE >> 22;   /* au-delà : espace des programmes */
     for (u32 i = 1; i < 1024; i++) page_dir[i] = i < top_4m ? (i << 22) | P_PRESENT | P_RW | P_4M : 0;
     u32 cr4; __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
     __asm__ volatile("mov %0,%%cr4" :: "r"(cr4 | 0x10));            /* PSE */
@@ -22,5 +23,7 @@ void paging_init(void) {
     u32 cr0; __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
     __asm__ volatile("mov %0,%%cr0" :: "r"(cr0 | 0x80000000u));     /* PG */
 }
+
+u32 *paging_kernel_dir(void) { return page_dir; }
 
 int paging_enabled(void) { u32 cr0; __asm__ volatile("mov %%cr0,%0" : "=r"(cr0)); return (cr0 >> 31) & 1; }

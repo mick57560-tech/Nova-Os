@@ -116,7 +116,7 @@ def t_base(image, capture):
     try:
         boot = vm.boot()
         check("démarrage jusqu'au shell", "Tapez « aide »" in boot, boot)
-        check("9 sous-systèmes initialisés", boot.count("[ OK ]") == 9, boot)
+        check("10 sous-systèmes initialisés", boot.count("[ OK ]") == 10, boot)
         check("sans disque : repli sur un disque en mémoire", "disque en mémoire (volatil)" in boot, boot)
 
         out = vm.cmd("test", 20)
@@ -141,7 +141,7 @@ def t_base(image, capture):
         check("lancer 3 programmes", out.count("lancé") == 3, out)
         vm.cmd("attendre 1500")
         out = vm.cmd("ps")
-        m = re.search(r"(\d+)  premiers\s+prête\s+(\d+)%", out)
+        m = re.search(r"(\d+)  premiers\s+noyau\s+prête\s+(\d+)%", out)
         check("ps : 5 tâches, « premiers » consomme le CPU", "5 tâche(s)" in out and m and int(m.group(2)) > 10, out)
         check("le shell reste réactif pendant le calcul", vm.cmd("calc 2 + 2").strip() == "4")
         if capture:
@@ -276,6 +276,107 @@ def t_disk(image, tmpdir, capture):
     fs.f.close()
 
 
+BIN = os.path.join(HERE, "..", "build", "bin")
+
+
+def make_disk(path, label="programmes"):
+    fs = hmfs.format_image(path, 16, label)
+    fs.create("/bin", hmfs.FS_DIR)
+    for name in sorted(os.listdir(BIN)):
+        ino = fs.create("/bin/" + name, hmfs.FS_FILE)
+        fs.write_data(ino, open(os.path.join(BIN, name), "rb").read())
+    fs.write_super()
+    fs.f.close()
+
+
+def free_pages(vm):
+    m = re.search(r"Pages physiques : (\d+) libres", vm.cmd("mem"))
+    return int(m.group(1)) if m else -1
+
+
+def t_programs(image, tmpdir, capture):
+    section("Programmes utilisateur isolés (anneau 3)")
+    disk = os.path.join(tmpdir, "programmes.img")
+    make_disk(disk)
+    vm = VM(image, disk)
+    try:
+        vm.boot()
+        pages0 = free_pages(vm)
+        out = vm.cmd("bonjour un deux")
+        check("bonjour : programme chargé depuis /bin, arguments reçus",
+              "espace utilisateur" in out and "[bonjour] [un] [deux]" in out and "0x4000" in out, out)
+        out = vm.cmd("securite", 15)
+        check("securite : 9/9 abus d'appels système refusés", "9/9 tentatives refusées" in out and "ACCEPTÉ" not in out, out)
+
+        crashes = [("nul", "Défaut de page", "pointeur NULL"), ("noyau", "Défaut de page", "écriture à 0x00010000 (mémoire du noyau"),
+                   ("ecran", "Défaut de page", "mémoire du noyau"), ("code", "Défaut de page", "accès interdit"),
+                   ("privilege", "Protection générale", ""), ("port", "Protection générale", ""),
+                   ("div", "Division par zéro", ""), ("pile", "Défaut de page", "page absente")]
+        for mode, exc, detail in crashes:
+            out = vm.cmd(f"plante {mode}", 15)
+            alive = vm.cmd("calc 1 + 1").strip() == "2"
+            check(f"plante {mode} : {exc.lower()}, seul le programme s'arrête",
+                  f"mode « {mode} »" in out and exc in out and detail in out and "Hermès continue" in out and alive, out)
+
+        vm.cmd("isole &")
+        vm.cmd("isole &")
+        out = vm.cmd("attendre 1500")
+        check("isole x2 : même adresse, mémoires séparées", out.count(": OK, ma variable à 0x40002000") == 2 and "ÉCHEC" not in out, out)
+
+        out = vm.cmd("fichiers", 15)
+        check("fichiers : écriture, ajout, relecture par appels système",
+              out.count("écrite par le processus") == 3 and "ajoutée à la fin\ntas : 1 Mio alloué et vérifié : OK" in out, out)
+        check("le fichier créé par le programme est visible du shell", "ajoutée à la fin" in vm.cmd("cat /journal.txt"))
+
+        vm.send("devine 42")
+        vm.read_until("À toi !")
+        vm.send("50")
+        out = vm.read_until("> ")
+        vm.send("42")
+        out += vm.read_until(PROMPT)
+        check("devine : jeu interactif au clavier", "C'est moins." in out and "trouvé en 2 essai(s)" in out, out)
+
+        vm.send("compte 50")
+        vm.read_until("3 ")
+        vm.p.stdin.write(b"\x03"); vm.p.stdin.flush()
+        out = vm.read_until(PROMPT)
+        check("Ctrl+C interrompt un programme qui dort", "interrompu" in out and "fini" not in out, out)
+        vm.send("devine")
+        vm.read_until("À toi !")
+        vm.p.stdin.write(b"\x03"); vm.p.stdin.flush()
+        out = vm.read_until(PROMPT)
+        check("Ctrl+C interrompt un programme qui attend le clavier", "interrompu" in out, out)
+
+        out = vm.cmd("boucle &")
+        pid = re.search(r"\[(\d+)\] boucle", out)
+        vm.cmd("attendre 500")
+        out = vm.cmd("ps")
+        m = re.search(r"boucle\s+programme\s+prête\s+(\d+)%", out)
+        check("boucle : calcul infini préempté, visible dans ps", m is not None, out)
+        if capture:
+            vm.cmd("efface")
+            vm.cmd("bonjour")
+            vm.cmd("plante noyau")
+            vm.cmd("plante privilege")
+            vm.cmd("ps")
+            vm.screenshot(os.path.join(capture, "programmes.png"))
+        vm.cmd(f"tuer {pid.group(1) if pid else 99}")
+        out = vm.cmd("ps")
+        check("tuer arrête un programme (absent de ps, fin signalée)",
+              "boucle" not in out.split("tâche(s)")[0] and "boucle terminé (arrêté)" in out, out)
+
+        vm.cmd("ecrire /faux texte")
+        out = vm.cmd("/faux")
+        check("un fichier texte n'est pas exécuté", "n'est pas un programme Hermès" in out, out)
+        out = vm.cmd("nexistepas")
+        check("programme absent : commande inconnue", "commande inconnue" in out, out)
+
+        pages1 = free_pages(vm)
+        check(f"aucune fuite mémoire après ~20 programmes ({pages0} -> {pages1} pages libres)", pages0 == pages1 > 0, (pages0, pages1))
+    finally:
+        vm.close()
+
+
 def main():
     image = sys.argv[1] if len(sys.argv) > 1 else "build/hermes.img"
     capture = sys.argv[sys.argv.index("--capture") + 1] if "--capture" in sys.argv else None
@@ -283,6 +384,7 @@ def main():
     try:
         run(t_base, image, capture)
         run(t_disk, image, tmpdir, capture)
+        run(t_programs, image, tmpdir, capture)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     ok = sum(results)

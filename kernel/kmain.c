@@ -22,6 +22,7 @@ void kmain(void) {
     console_put_at(0, 0, " Hermès OS " HERMES_VERSION " ", 0x70);
     banner();
     ok("console VGA + port série COM1");
+    gdt_init();          ok("GDT : segments noyau/utilisateur, TSS");
     idt_init();          ok("table des interruptions (IDT) et PIC 8259");
     mem_init();
     {

@@ -8,13 +8,14 @@ static volatile u32 head, tail;
 static int shift, caps, altgr, ctrl, ext, layout_fr = 1;
 
 void input_push(char c) {
+    if (c == 3 && task_foreground() > 0) { task_kill(task_foreground()); return; }
     u32 n = (head + 1) % BUF;
     if (n != tail) { buf[head] = c; head = n; }
 }
 static void push_str(const char *s) { while (*s) input_push(*s++); }
 
 int input_getc(void) {
-    while (head == tail) task_yield();
+    while (head == tail) { if (task_should_die()) return -1; task_yield(); }
     cli();
     char c = buf[tail]; tail = (tail + 1) % BUF;
     sti();

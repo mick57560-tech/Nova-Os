@@ -48,6 +48,12 @@ isr_common:
     add esp, 8          ; numéro + code d'erreur
     iret
 
+global isr128
+isr128:                 ; appel système (int 0x80)
+    push dword 0
+    push dword 128
+    jmp isr_common
+
 section .data
 isr_table:
 %assign i 0

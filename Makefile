@@ -9,7 +9,26 @@ B       := build
 C_SRC   := $(wildcard kernel/*.c)
 OBJS    := $(B)/entry.o $(B)/isr.o $(patsubst kernel/%.c,$(B)/%.o,$(C_SRC))
 
-all: $(B)/hermes.img
+# Programmes utilisateur (anneau 3), installés dans /bin du disque
+UCFLAGS := $(CFLAGS) -DUSERLAND
+PROGS   := $(patsubst user/prog/%.c,$(B)/bin/%,$(wildcard user/prog/*.c))
+ULIB    := $(B)/u/crt0.o $(B)/u/ulib.o $(B)/u/lib.o
+
+all: $(B)/hermes.img $(PROGS)
+
+$(B)/u $(B)/bin:
+	mkdir -p $@
+
+$(B)/u/crt0.o: user/crt0.asm | $(B)/u
+	nasm -f elf32 $< -o $@
+$(B)/u/ulib.o: user/ulib.c user/hermes_u.h | $(B)/u
+	$(CC) $(UCFLAGS) -c $< -o $@
+$(B)/u/lib.o: kernel/lib.c kernel/hermes.h | $(B)/u
+	$(CC) $(UCFLAGS) -c $< -o $@
+$(B)/u/%.o: user/prog/%.c user/hermes_u.h | $(B)/u
+	$(CC) $(UCFLAGS) -c $< -o $@
+$(B)/bin/%: $(B)/u/%.o $(ULIB) user/user.ld | $(B)/bin
+	ld -m elf_i386 -T user/user.ld -nostdlib -s -z noexecstack --no-warn-rwx-segments $(ULIB) $< -o $@
 
 $(B):
 	mkdir -p $(B)
@@ -48,18 +67,24 @@ $(DISQUE):
 	printf 'Bienvenue sur le disque persistant de Herm\303\250s OS !\nCe fichier a \303\251t\303\251 d\303\251pos\303\251 depuis le PC par tools/hmfs.py.\n' > $(B)/bienvenue.txt
 	python3 tools/hmfs.py mettre $@ $(B)/bienvenue.txt /bienvenue.txt
 
+# (ré)installe les programmes dans /bin du disque de données
+installer: $(PROGS) | $(DISQUE)
+	-@python3 tools/hmfs.py mkdir $(DISQUE) /bin 2>/dev/null
+	@for p in $(PROGS); do python3 tools/hmfs.py mettre $(DISQUE) $$p /bin/$$(basename $$p) || exit 1; done
+	@echo "Programmes installés dans /bin : $(notdir $(PROGS))"
+
 disque: $(DISQUE)
 
-run: $(B)/hermes.img | $(DISQUE)
+run: $(B)/hermes.img installer
 	$(QEMU) -serial stdio
 
-run-serial: $(B)/hermes.img | $(DISQUE)
+run-serial: $(B)/hermes.img installer
 	$(QEMU) -display none -serial stdio
 
-test: $(B)/hermes.img
+test: $(B)/hermes.img $(PROGS)
 	python3 tests/run_tests.py $<
 
 clean:
 	rm -rf build
 
-.PHONY: all disque run run-serial test clean
+.PHONY: all disque installer run run-serial test clean

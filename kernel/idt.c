@@ -7,6 +7,7 @@ struct idt_ptr   { u16 limit; u32 base; } __attribute__((packed));
 static struct idt_entry idt[256];
 static irq_handler_t handlers[16];
 extern u32 isr_table[49];
+extern void isr128(void);
 
 static const char *exc_names[32] = {
     "Division par zéro", "Débogage", "NMI", "Point d'arrêt", "Débordement",
@@ -44,6 +45,8 @@ void irq_install(int irq, irq_handler_t h) { handlers[irq] = h; irq_unmask(irq);
 void idt_init(void) {
     pic_remap();
     for (int i = 0; i < 49; i++) set_gate(i, isr_table[i]);
+    set_gate(128, (u32)isr128);
+    idt[128].flags = 0xEF;                     /* porte de piège, appelable depuis l'anneau 3 */
     struct idt_ptr p = { sizeof idt - 1, (u32)idt };
     __asm__ volatile("lidt %0" :: "m"(p));
 }
@@ -58,6 +61,7 @@ void panic(const char *msg) {
 struct regs *isr_dispatch(struct regs *r) {
     if (r->int_no < 32) {
         u32 cr2; __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+        if (r->cs & 3) return user_fault(r, exc_names[r->int_no], cr2);   /* un programme, pas le noyau */
         cli();
         console_set_color(15, 4);
         kprintf("\n*** EXCEPTION %u : %s ***\n", r->int_no, exc_names[r->int_no]);
@@ -70,11 +74,17 @@ struct regs *isr_dispatch(struct regs *r) {
                     r->err_code & 1 ? "violation de protection" : "page absente");
         panic("exception processeur non gérée");
     }
+    if (r->int_no == 128) {
+        r = syscall_dispatch(r);
+        if ((r->cs & 3) && task_should_die()) return task_exit_current(r, -2);
+        return r;
+    }
     if (r->int_no == 48) return schedule(r);                 /* task_yield() */
     int irq = (int)r->int_no - 32;
     if (handlers[irq]) handlers[irq](r);
     if (irq >= 8) outb(0xA0, 0x20);
     outb(0x20, 0x20);
+    if ((r->cs & 3) && task_should_die()) return task_exit_current(r, -2);  /* arrêt différé */
     if (irq == 0) return schedule(r);                        /* préemption à chaque tic */
     return r;
 }

@@ -14,7 +14,7 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.3.0"
+#define HERMES_VERSION "0.4.0"
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -68,6 +68,7 @@ struct regs {
     u32 edi, esi, ebp, esp, ebx, edx, ecx, eax;
     u32 int_no, err_code;
     u32 eip, cs, eflags;
+    u32 useresp, ss;            /* empilés par le processeur seulement depuis l'anneau 3 */
 };
 typedef void (*irq_handler_t)(struct regs *);
 void idt_init(void);
@@ -149,9 +150,44 @@ const char *fs_strerror(int e);
 void paging_init(void);
 int  paging_enabled(void);
 
+/* ---- espaces d'adressage des processus ---- */
+#define USER_BASE 0x40000000u
+#define USER_END  0x80000000u
+void gdt_init(void);
+void tss_set_kernel_stack(u32 esp0);
+u32 *paging_kernel_dir(void);
+u32 *vm_create(void);
+void *vm_map(u32 *dir, u32 va, int writable);
+void *vm_phys(u32 *dir, u32 va);
+int  vm_copy_out(u32 *dir, u32 va, const void *src, u32 n);
+int  vm_user_ok(u32 *dir, u32 va, u32 n, int write);
+void vm_destroy(u32 *dir);
+
 /* ---- multitâche ---- */
 enum { T_FREE, T_READY, T_SLEEP, T_DEAD };
-struct task { int id; char name[16]; int state; u32 esp; u8 *stack; u32 wake; u32 cpu_ticks; };
+#define NFDS 8
+struct fdesc { int used, flags; u32 ino, off; };
+struct task {
+    int id; char name[16]; int state; u32 esp; u8 *stack; u32 wake; u32 cpu_ticks;
+    int user, parent, kill_pending, exit_code;     /* processus utilisateur */
+    u32 *dir; u32 brk, heap_start;
+    struct fdesc fds[NFDS];
+};
+int  task_create_user(const char *name, u32 *dir, u32 entry, u32 user_esp, u32 brk);
+struct regs *task_exit_current(struct regs *r, int code);
+int  task_should_die(void);
+struct task *task_current(void);
+int  task_wait(int pid, int *code);
+int  task_collect(int *pid, char name[16], int *code);
+void task_set_foreground(int pid);
+int  task_foreground(void);
+
+/* ---- processus utilisateur ---- */
+int  process_spawn(const char *path, int argc, char **argv);
+const char *proc_strerror(int e);
+struct regs *syscall_dispatch(struct regs *r);
+struct regs *user_fault(struct regs *r, const char *what, u32 cr2);
+int  tty_read_line(char *buf, int max);
 void tasking_init(void);
 int  task_create(const char *name, void (*fn)(void *), void *arg);
 struct regs *schedule(struct regs *r);

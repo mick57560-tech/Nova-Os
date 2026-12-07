@@ -1,12 +1,12 @@
 # Hermès OS
 
 Un système d'exploitation **écrit de zéro** pour PC x86 : chargeur d'amorçage,
-noyau, pilotes, système de fichiers et shell. **Aucun** Linux, Android,
+noyau, pilotes, système de fichiers, shell et programmes isolés. **Aucun** Linux, Android,
 Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 
 ![Démarrage](docs/demarrage.png)
 
-## Ce qui fonctionne (v0.3.0)
+## Ce qui fonctionne (v0.4.0)
 
 | Composant | Fichier | Détail |
 |---|---|---|
@@ -20,7 +20,9 @@ Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 | Multitâche | `kernel/task.c` | Préemptif, tourniquet à 10 ms, sommeil, arrêt de tâche, temps CPU |
 | Disques | `kernel/ata.c`, `kernel/blockdev.c` | Pilote ATA/IDE PIO (4 positions), disque en mémoire de secours |
 | Fichiers | `kernel/hmfs.c` | **HermèsFS** : système de fichiers persistant maison (voir ci-dessous) |
-| Shell | `kernel/shell.c` | 35 commandes en français, historique, dossier courant dans l'invite |
+| Protection | `kernel/gdt.c`, `kernel/vm.c` | Anneaux 0/3, TSS, un espace d'adressage par programme |
+| Programmes | `kernel/process.c` | Chargeur ELF, 12 appels système vérifiés, fautes isolées |
+| Shell | `kernel/shell.c` | 35 commandes en français, lance les programmes de `/bin` (`&` = arrière-plan), Ctrl+C |
 
 ## HermèsFS, le système de fichiers
 
@@ -47,14 +49,44 @@ python3 tools/hmfs.py verifier disque.img
 
 ![Disque](docs/disque.png)
 
+## Programmes isolés
+
+Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
+(`user/`), rangés dans `/bin` sur le disque et chargés par le noyau.
+
+- ils tournent en **anneau 3** : pas d'accès au matériel, ni aux ports, ni à la
+  mémoire du noyau ou de l'écran ;
+- chacun a **son propre espace mémoire** (0x40000000-0x80000000) : deux
+  programmes à la même adresse ne se voient pas ;
+- leur code est en **lecture seule** ; la pile est limitée à 64 Kio ;
+- ils ne parlent au noyau que par **`int 0x80`** (`write`, `read`, `open`,
+  `close`, `sleep`, `sbrk`, `mkdir`, `unlink`...) et **chaque pointeur est vérifié** ;
+- s'il plante, **seul le programme est arrêté** ; toute sa mémoire est rendue.
+
+| Programme | Rôle |
+|---|---|
+| `bonjour` | affiche ses arguments et ses adresses |
+| `devine` | jeu « plus ou moins » au clavier |
+| `compte [n]` | compte lentement (essayez Ctrl+C) |
+| `fichiers` | écrit/relit un fichier et utilise le tas |
+| `isole` | prouve que deux programmes ne partagent pas leur mémoire |
+| `boucle` | calcule à l'infini (essayez `boucle &`, `ps`, `tuer`) |
+| `securite` | tente 9 abus d'appels système : tous doivent être refusés |
+| `plante <mode>` | 8 façons de planter (`nul`, `noyau`, `code`, `port`...) |
+
+![Programmes](docs/programmes.png)
+
+Écrire son programme : un fichier dans `user/prog/`, `#include "../hermes_u.h"`,
+une fonction `main`, puis `make installer` le copie dans `/bin`.
+
 ## Construire et lancer
 
 Prérequis : `gcc` (avec `-m32`), `nasm`, `binutils`, `make`, `python3`, `qemu-system-i386`.
 
 ```bash
 make            # produit build/hermes.img (~50 Ko)
-make run        # lance dans QEMU avec le disque de données disque.img (créé au besoin)
-make test       # 52 tests de bout en bout automatisés
+make run        # installe les programmes et lance QEMU avec le disque disque.img
+make test       # 73 tests de bout en bout automatisés
 ```
 
 Sur une vraie machine (BIOS / mode Legacy) : `dd if=build/hermes.img of=/dev/sdX`
@@ -66,7 +98,7 @@ sur une clé USB (⚠ efface la clé). Le disque de données doit être un disqu
 - **Système** : `aide`, `info`, `mem`, `temps`, `heure`, `efface`, `couleur`, `clavier fr|us`, `test`, `redemarrer`, `eteindre`
 - **Fichiers** : `ls`, `cat`, `ecrire`, `ajouter`, `rm`, `mkdir`, `cd`, `pwd`, `mv`, `cp`, `arbre`
 - **Disques** : `disques`, `df`, `formater <disque> [nom]`, `monter <disque>`
-- **Processus** : `ps`, `lancer horloge|compteur|premiers`, `tuer <pid>`
+- **Processus** : `ps`, `tuer <pid>`, `lancer horloge|compteur|premiers` (tâches noyau), tout programme de `/bin` (avec `&` en arrière-plan)
 - **Divers** : `echo`, `calc`, `attendre`, `panique`, `nul`
 
 ![Multitâche](docs/multitache.png)
@@ -87,3 +119,5 @@ toujours là, et fait enfin contrôler le disque par `tools/hmfs.py`.
 | `0x10000` | noyau (binaire plat, pile de 32 Kio dans la `.bss`) |
 | `0xA0000` | police VGA (plan 2), le temps de la reprogrammer |
 | `0x100000` | bitmap des pages physiques, puis tas noyau de 4 Mio |
+| `0x40000000` | programme utilisateur (privé à chaque processus) |
+| `0x7FFF0000` | pile du programme (64 Kio) |

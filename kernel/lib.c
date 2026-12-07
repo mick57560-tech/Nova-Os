@@ -102,7 +102,9 @@ int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap) {
 int snprintf(char *buf, size_t n, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); int r = vsnprintf(buf, n, fmt, ap); va_end(ap); return r;
 }
+#ifndef USERLAND
 void kprintf(const char *fmt, ...) {
     char buf[512]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
     console_write(buf);
 }
+#endif
