@@ -1,0 +1,117 @@
+/* Hermès OS - mémoire physique (bitmap de pages de 4 Kio) + tas noyau */
+#include "hermes.h"
+
+#define PAGE      4096
+#define MMAP_ADDR 0x8000
+#define BITMAP_AT 0x100000          /* 1 Mio */
+
+static u8  *bitmap;
+static u32  nframes, nfree, total_kb;
+
+static void set_used(u32 f) { if (!(bitmap[f >> 3] & (1 << (f & 7)))) { bitmap[f >> 3] |= (u8)(1 << (f & 7)); nfree--; } }
+static void set_free(u32 f) { if (bitmap[f >> 3] & (1 << (f & 7))) { bitmap[f >> 3] &= (u8)~(1 << (f & 7)); nfree++; } }
+
+static void mark_range(u64 base, u64 len, int used) {
+    u64 end = base + len;
+    if (end > 0x100000000ULL) end = 0x100000000ULL;
+    u64 first = used ? base / PAGE : (base + PAGE - 1) / PAGE;   /* libre : pages entières seulement */
+    u64 last  = used ? (end + PAGE - 1) / PAGE : end / PAGE;
+    for (u64 f = first; f < last && f < nframes; f++) used ? set_used((u32)f) : set_free((u32)f);
+}
+
+/* ---------------- tas : liste chaînée, premier ajustement, fusion ---------------- */
+#define MAGIC 0x48524D53u   /* "HRMS" */
+struct block { u32 magic; u32 size; u32 free; struct block *next; };
+static struct block *heap;
+static u32 heap_size;
+
+static void heap_init(void *start, u32 size) {
+    heap = start; heap_size = size;
+    heap->magic = MAGIC; heap->size = size - sizeof(struct block); heap->free = 1; heap->next = NULL;
+}
+
+void *kmalloc(size_t n) {
+    if (!n) return NULL;
+    n = (n + 15) & ~15u;
+    for (struct block *b = heap; b; b = b->next) {
+        if (b->magic != MAGIC) panic("tas corrompu (kmalloc)");
+        if (!b->free || b->size < n) continue;
+        if (b->size >= n + sizeof(struct block) + 16) {             /* découpe */
+            struct block *nb = (struct block *)((u8 *)(b + 1) + n);
+            nb->magic = MAGIC; nb->size = b->size - n - sizeof(struct block);
+            nb->free = 1; nb->next = b->next;
+            b->next = nb; b->size = n;
+        }
+        b->free = 0;
+        return b + 1;
+    }
+    return NULL;
+}
+
+void kfree(void *p) {
+    if (!p) return;
+    struct block *b = (struct block *)p - 1;
+    if (b->magic != MAGIC || b->free) panic("kfree : pointeur invalide ou double libération");
+    b->free = 1;
+    for (struct block *c = heap; c; c = c->next)                  /* fusion des voisins libres */
+        while (c->free && c->next && c->next->free) {
+            c->size += sizeof(struct block) + c->next->size;
+            c->next = c->next->next;
+        }
+}
+
+void heap_stats(u32 *used, u32 *free_, u32 *blocks) {
+    *used = *free_ = *blocks = 0;
+    for (struct block *b = heap; b; b = b->next) { (*blocks)++; if (b->free) *free_ += b->size; else *used += b->size; }
+}
+
+/* ---------------- initialisation ---------------- */
+void mem_init(void) {
+    u32 count = *(u32 *)MMAP_ADDR;
+    struct e820_entry *e = (struct e820_entry *)(MMAP_ADDR + 4);
+    u64 top = 0;
+    for (u32 i = 0; i < count; i++) if (e[i].type == 1) {
+        u64 end = e[i].base + e[i].len;
+        if (end > top) top = end;
+        total_kb += (u32)(e[i].len >> 10);
+    }
+    if (count == 0) panic("carte mémoire BIOS absente");
+    if (top > 0x100000000ULL) top = 0x100000000ULL;
+    nframes = (u32)(top / PAGE);
+    bitmap = (u8 *)BITMAP_AT;
+    u32 bm_bytes = (nframes + 7) / 8;
+    memset(bitmap, 0xFF, bm_bytes);
+    nfree = 0;
+    for (u32 i = 0; i < count; i++) if (e[i].type == 1) mark_range(e[i].base, e[i].len, 0);
+
+    /* Tas : 4 Mio (ou moins si la machine est petite) juste après la bitmap */
+    u32 heap_start = (BITMAP_AT + bm_bytes + PAGE - 1) & ~(PAGE - 1);
+    u32 hsize = 4u << 20;
+    if (heap_start + hsize > top) hsize = ((u32)top - heap_start) / 2;
+    mark_range(0, heap_start + hsize, 1);           /* 0..1 Mio, bitmap, tas : réservés */
+    heap_init((void *)heap_start, hsize);
+}
+
+void *frame_alloc(void) {
+    for (u32 i = 0; i < (nframes + 7) / 8; i++) {
+        if (bitmap[i] == 0xFF) continue;
+        for (int b = 0; b < 8; b++) {
+            u32 f = i * 8 + b;
+            if (f < nframes && !(bitmap[i] & (1 << b))) { set_used(f); return (void *)(f * PAGE); }
+        }
+    }
+    return NULL;
+}
+void frame_free(void *p) { set_free((u32)p / PAGE); }
+u32  mem_total_kb(void) { return total_kb; }
+u32  mem_free_frames(void) { return nfree; }
+u32  mem_total_frames(void) { return nframes; }
+
+void mem_print_map(void) {
+    static const char *types[] = { "?", "utilisable", "réservée", "ACPI récup.", "ACPI NVS", "défectueuse" };
+    u32 count = *(u32 *)MMAP_ADDR;
+    struct e820_entry *e = (struct e820_entry *)(MMAP_ADDR + 4);
+    kprintf("Carte mémoire (BIOS E820) :\n");
+    for (u32 i = 0; i < count; i++)
+        kprintf("  %016llx - %016llx  %s\n", e[i].base, e[i].base + e[i].len - 1, types[e[i].type <= 5 ? e[i].type : 0]);
+}

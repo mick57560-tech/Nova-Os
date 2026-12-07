@@ -1,0 +1,36 @@
+/* Hermès OS - initialisation du noyau */
+#include "hermes.h"
+
+static void banner(void) {
+    console_set_color(11, 0);
+    kprintf("  ╔══════════════════════════════════════════════════════════╗\n");
+    kprintf("  ║   H E R M È S   O S                                      ║\n");
+    kprintf("  ║   Système d'exploitation écrit de zéro - version %-8s║\n", HERMES_VERSION);
+    kprintf("  ╚══════════════════════════════════════════════════════════╝\n");
+    console_set_color(7, 0);
+}
+static void ok(const char *what) {
+    kprintf("  [");
+    console_set_color(10, 0); kprintf(" OK "); console_set_color(7, 0);
+    kprintf("] %s\n", what);
+}
+
+void kmain(void) {
+    serial_init();
+    console_init();
+    banner();
+    ok("console VGA + port série COM1");
+    idt_init();          ok("table des interruptions (IDT) et PIC 8259");
+    mem_init();
+    {
+        char b[96];
+        snprintf(b, sizeof b, "mémoire : %u Mio, %u pages libres", mem_total_kb() / 1024, mem_free_frames());
+        ok(b);
+    }
+    timer_init(100);     ok("minuterie PIT à 100 Hz");
+    keyboard_init();     ok("clavier PS/2 (AZERTY) + entrée série");
+    ramfs_init();        ok("système de fichiers en mémoire");
+    sti();
+    kprintf("\nTapez « aide » pour commencer.\n\n");
+    shell_run();
+}
