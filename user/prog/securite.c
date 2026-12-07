@@ -20,6 +20,8 @@ int main(void) {
     close(fd);
     check("agrandir le tas jusque dans la pile", (int)sbrk(0x30000000) < 0);
     check("appel système inexistant", syscall3(999, 0, 0, 0) < 0);
+    u32 px[4] = { 0 }; struct canvas c = { px, 2, 2 };
+    check("dessiner dans la fenêtre d'un autre (le terminal)", win_blit(1, &c, 0, 0, 2, 2) < 0);
     (void)buf;
     printf("securite : %d/%d tentatives refusées\n", ok, total);
     return ok == total ? 0 : 1;

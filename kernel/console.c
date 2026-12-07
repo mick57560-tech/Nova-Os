@@ -1,7 +1,12 @@
 /* Hermès OS - console : écran VGA texte 80x25 + port série COM1 (miroir) */
 #include "hermes.h"
 
-#define VGA      ((volatile u16 *)0xB8000)
+static volatile u16 *VGA = (volatile u16 *)0xB8000;   /* mémoire texte, ou copie en mode graphique */
+static u16 shadow[25 * 80];
+static int graphic;                                     /* le terminal graphique dessine les lignes « sales » */
+static volatile u32 dirty_rows;
+static int cur_row_drawn;
+u8 console_font[256 * 16];                              /* police 8x16 lue dans la carte VGA */
 #define COLS     80
 #define ROWS     25
 #define COM1     0x3F8
@@ -30,17 +35,20 @@ char serial_read(void) { return (char)inb(COM1); }
 
 /* ---------------- VGA ---------------- */
 static void cursor_update(void) {
+    if (graphic) { dirty_rows |= (1u << row) | (1u << cur_row_drawn); cur_row_drawn = row; return; }
     u16 pos = (u16)(row * COLS + col);
     outb(0x3D4, 0x0F); outb(0x3D5, pos & 0xFF);
     outb(0x3D4, 0x0E); outb(0x3D5, pos >> 8);
 }
 static void scroll(void) {
     if (row < ROWS) return;
+    dirty_rows |= ~0u;
     for (int i = top * COLS; i < (ROWS - 1) * COLS; i++) VGA[i] = VGA[i + COLS];
     for (int i = (ROWS - 1) * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
     row = ROWS - 1;
 }
 static void vga_put(u8 ch) {
+    dirty_rows |= 1u << row;
     switch (ch) {
     case '\n': col = 0; row++; break;
     case '\r': col = 0; break;
@@ -54,7 +62,9 @@ static void vga_put(u8 ch) {
 }
 
 /* Conversion Unicode -> page de codes 437 (glyphes de la ROM VGA) */
-static u8 to_cp437(u32 cp) {
+u8 console_cp437(u32 cp);
+#define to_cp437 console_cp437
+u8 console_cp437(u32 cp) {
     static const struct { u16 u; u8 c; } t[] = {
         {0xE9,0x82},{0xE8,0x8A},{0xEA,0x88},{0xEB,0x89},{0xE0,0x85},{0xE2,0x83},
         {0xE7,0x87},{0xF9,0x97},{0xFB,0x96},{0xF4,0x93},{0xEE,0x8C},{0xEF,0x8B},
@@ -102,11 +112,13 @@ void console_put_at(int x, int y, const char *s, u8 attr) {
         u8 b = (u8)*s; u32 cp = b;
         if (b >= 0xC0) { int n = b >= 0xE0 ? 2 : 1; cp = b & (n == 2 ? 0x0F : 0x1F); while (n-- && (s[1] & 0xC0) == 0x80) cp = (cp << 6) | (*++s & 0x3F); }
         VGA[y * COLS + x++] = (u16)(attr << 8 | to_cp437(cp));
+        dirty_rows |= 1u << y;
     }
     irq_restore(f);
 }
 void console_clear(void) {
     for (int i = top * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
+    dirty_rows |= ~0u;
     row = top; col = 0; cursor_update();
     serial_putc('\033'); serial_putc('['); serial_putc('2'); serial_putc('J');
     serial_putc('\033'); serial_putc('['); serial_putc('H');
@@ -141,13 +153,27 @@ static void font_patch(void) {
     int top = 0; while (top < 16 && !o[top]) top++;
     if (top > 9) top = 7;
     for (int r = 0; r < 16; r++) font[0x9F * 32 + r] = (r >= top && r < top + 7) ? oe[r - top] : 0;
+    for (int c = 0; c < 256; c++) for (int r = 0; r < 16; r++) console_font[c * 16 + r] = font[c * 32 + r];
     font_access(0);
 }
 void console_init(void) { font_patch(); console_clear(); }
 void console_reserve_top(int n, u8 attr) {
     u32 f = irq_save();
     for (int i = top * COLS; i < n * COLS; i++) VGA[i] = (u16)(attr << 8 | ' ');
+    dirty_rows |= ~0u;
     top = n; if (row < top) { row = top; col = 0; }
     cursor_update();
     irq_restore(f);
 }
+
+/* ---- terminal graphique : la console écrit dans une copie que l'on redessine ---- */
+void console_go_graphic(void) {
+    u32 f = irq_save();
+    for (int i = 0; i < ROWS * COLS; i++) shadow[i] = VGA[i];
+    VGA = shadow; graphic = 1; dirty_rows = ~0u;
+    irq_restore(f);
+}
+const u16 *console_cells(void) { return shadow; }
+u32  console_take_dirty(void) { u32 f = irq_save(); u32 d = dirty_rows; dirty_rows = 0; irq_restore(f); return d; }
+void console_cursor(int *r, int *c) { *r = row; *c = col; }
+int utf8_len(const char *s) { int n = 0; for (; *s; s++) if (((u8)*s & 0xC0) != 0x80) n++; return n; }

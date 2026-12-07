@@ -20,6 +20,7 @@ struct elf_phdr { u32 type, offset, vaddr, paddr, filesz, memsz, flags, align; }
 #define E_BADF   -15
 #define E_NOEXEC -16
 #define E_NOMEM  -17
+#define E_NOGFX  -18
 
 const char *proc_strerror(int e) {
     switch (e) {
@@ -27,6 +28,7 @@ const char *proc_strerror(int e) {
     case E_BADF:   return "descripteur invalide";
     case E_NOEXEC: return "n'est pas un programme Hermès (ELF i386)";
     case E_NOMEM:  return "mémoire insuffisante";
+    case E_NOGFX:  return "pas d'écran graphique";
     }
     return fs_strerror(e);
 }
@@ -112,7 +114,9 @@ static int ustr(u32 p, char *out, u32 max) {
 
 /* ---------------- appels système ---------------- */
 enum { SYS_EXIT, SYS_WRITE, SYS_READ, SYS_OPEN, SYS_CLOSE, SYS_SLEEP, SYS_GETPID,
-       SYS_UPTIME, SYS_TIME, SYS_SBRK, SYS_UNLINK, SYS_MKDIR, SYS_COUNT };
+       SYS_UPTIME, SYS_TIME, SYS_SBRK, SYS_UNLINK, SYS_MKDIR,
+       SYS_WIN_CREATE, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_COUNT };
+
 #define O_READ 1
 #define O_WRITE 2
 #define O_CREATE 4
@@ -191,6 +195,34 @@ static int sys_path(u32 upath, int mk) {
     return mk ? fs_create(path, FS_DIR) : fs_unlink(path);
 }
 
+/* ---------------- fenêtres des programmes ---------------- */
+static int sys_win_create(u32 w, u32 h, u32 utitle) {
+    char title[40]; int r = ustr(utitle, title, sizeof title);
+    if (r) return r;
+    if (!gfx_on) return E_NOGFX;
+    int id = wm_create(title, (int)w, (int)h, WK_USER, task_current_id());
+    return id < 0 ? E_NOMEM : id;
+}
+struct ublit { i32 x, y, w, h; u32 px; };
+static int sys_win_blit(u32 id, u32 ub) {
+    if (!uok(ub, sizeof(struct ublit), 0)) return E_FAULT;
+    struct ublit b = *(struct ublit *)ub;
+    if (wm_owner((int)id) != task_current_id()) return E_BADF;
+    if (b.w <= 0 || b.h <= 0 || b.w > 1024 || b.h > 1024 || !uok(b.px, (u32)(b.w * b.h * 4), 0)) return E_FAULT;
+    struct surface src = { (u32 *)b.px, b.w, b.h };
+    gfx_blit(wm_surface((int)id), NULL, b.x, b.y, &src, 0, 0, b.w, b.h);
+    wm_invalidate((int)id, b.x, b.y, b.w, b.h);
+    return 0;
+}
+static int sys_win_event(u32 id, u32 uev) {
+    if (!uok(uev, sizeof(struct gfx_event), 1)) return E_FAULT;
+    if (wm_owner((int)id) != task_current_id()) return E_BADF;
+    struct gfx_event e;
+    int r = wm_event_poll((int)id, &e);
+    if (r == 1) *(struct gfx_event *)uev = e;
+    return r;
+}
+
 struct regs *syscall_dispatch(struct regs *r) {
     u32 a = r->ebx, b = r->ecx, c = r->edx;
     int ret;
@@ -207,6 +239,9 @@ struct regs *syscall_dispatch(struct regs *r) {
     case SYS_SBRK:   ret = sys_sbrk((i32)a); break;
     case SYS_UNLINK: ret = sys_path(a, 0); break;
     case SYS_MKDIR:  ret = sys_path(a, 1); break;
+    case SYS_WIN_CREATE: ret = sys_win_create(a, b, c); break;
+    case SYS_WIN_BLIT:   ret = sys_win_blit(a, b); break;
+    case SYS_WIN_EVENT:  ret = sys_win_event(a, b); break;
     default:         ret = -11;
     }
     r->eax = (u32)ret;

@@ -18,7 +18,7 @@ PROMPT = re.compile(r"hermès:[^\n]*?> ".encode())
 
 
 class VM:
-    def __init__(self, image, disk=None):
+    def __init__(self, image, disk=None, extra=()):
         self.tmp = tempfile.mkdtemp(prefix="hermes-")
         self.mon_path = os.path.join(self.tmp, "mon.sock")
         drives = ["-drive", f"format=raw,file={image}"]
@@ -26,7 +26,7 @@ class VM:
             drives += ["-drive", f"format=raw,file={disk},index=1"]
         self.p = subprocess.Popen(
             ["qemu-system-i386", *drives, "-display", "none", "-serial", "stdio",
-             "-monitor", f"unix:{self.mon_path},server,nowait", "-no-reboot"],
+             "-monitor", f"unix:{self.mon_path},server,nowait", "-no-reboot", *extra],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.buf = b""
 
@@ -68,7 +68,7 @@ class VM:
         s.connect(self.mon_path)
         s.recv(4096)
         s.sendall(command.encode() + b"\n")
-        time.sleep(0.5)
+        time.sleep(0.5 if command.startswith("screendump") else 0.08)
         s.close()
 
     def screenshot(self, png):
@@ -77,6 +77,43 @@ class VM:
         from PIL import Image
         img = Image.open(ppm)
         img.resize((img.width * 2, img.height * 2), Image.NEAREST).save(png)
+
+    # ---- écran et souris réels (via le moniteur QEMU) ----
+    def pixel_grab(self):
+        ppm = os.path.join(self.tmp, "raw.ppm")
+        self.monitor(f"screendump {ppm}")
+        from PIL import Image
+        return Image.open(ppm).convert("RGB")
+
+    # QEMU garde le reste d'un grand déplacement jusqu'à l'événement suivant :
+    # on avance donc par pas d'au plus 250 (un paquet PS/2)
+    def _move(self, dx, dy):
+        while dx or dy:
+            sx = max(-250, min(250, dx)); sy = max(-250, min(250, dy))
+            self.monitor(f"mouse_move {sx} {sy}")
+            dx -= sx; dy -= sy
+
+    def mouse_home(self):
+        self._move(-1100, -800)
+        self.mx = self.my = 0
+
+    def mouse_to(self, x, y):
+        self._move(x - self.mx, y - self.my)
+        self.mx, self.my = x, y
+
+    def click(self, x, y):
+        self.mouse_to(x, y)
+        self.monitor("mouse_button 1")
+        self.monitor("mouse_button 0")
+
+    def windows(self):
+        """{titre: (id, x, y, l, h, type)} d'après la commande « fenetres »"""
+        res = {}
+        for line in self.cmd("fenetres").splitlines():
+            m = re.match(r"\s+(\d+)\s+(.+?)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(noyau|programme)", line)
+            if m:
+                res[m.group(2).strip()] = (int(m.group(1)), int(m.group(3)), int(m.group(4)), int(m.group(5)), int(m.group(6)), m.group(7))
+        return res
 
     def shutdown(self, timeout=10):
         self.send("eteindre")
@@ -116,7 +153,7 @@ def t_base(image, capture):
     try:
         boot = vm.boot()
         check("démarrage jusqu'au shell", "Tapez « aide »" in boot, boot)
-        check("10 sous-systèmes initialisés", boot.count("[ OK ]") == 10, boot)
+        check("12 sous-systèmes initialisés", boot.count("[ OK ]") == 12, boot)
         check("sans disque : repli sur un disque en mémoire", "disque en mémoire (volatil)" in boot, boot)
 
         out = vm.cmd("test", 20)
@@ -136,13 +173,13 @@ def t_base(image, capture):
         check("effacement arrière UTF-8", out.endswith("xok\n"), out)
 
         out = vm.cmd("ps")
-        check("ps : shell + repos", "shell" in out and "repos" in out and "2 tâche(s)" in out, out)
+        check("ps : shell + repos (+ bureau en graphique)", "shell" in out and "repos" in out and "3 tâche(s)" in out, out)
         out = vm.cmd("lancer premiers") + vm.cmd("lancer compteur") + vm.cmd("lancer horloge")
         check("lancer 3 programmes", out.count("lancé") == 3, out)
         vm.cmd("attendre 1500")
         out = vm.cmd("ps")
         m = re.search(r"(\d+)  premiers\s+noyau\s+prête\s+(\d+)%", out)
-        check("ps : 5 tâches, « premiers » consomme le CPU", "5 tâche(s)" in out and m and int(m.group(2)) > 10, out)
+        check("ps : 6 tâches, « premiers » consomme le CPU", "6 tâche(s)" in out and m and int(m.group(2)) > 10, out)
         check("le shell reste réactif pendant le calcul", vm.cmd("calc 2 + 2").strip() == "4")
         if capture:
             vm.cmd("aide")
@@ -152,7 +189,7 @@ def t_base(image, capture):
         out = vm.cmd(f"tuer {m.group(1) if m else 99}") + vm.cmd("tuer 0")
         check("tuer une tâche / shell protégé", "arrêtée" in out and "protégée" in out, out)
         out = vm.cmd("ps")
-        check("ps : 4 tâches après tuer", "4 tâche(s)" in out and "premiers" not in out, out)
+        check("ps : 5 tâches après tuer", "5 tâche(s)" in out and "premiers" not in out, out)
     finally:
         vm.close()
 
@@ -306,7 +343,7 @@ def t_programs(image, tmpdir, capture):
         check("bonjour : programme chargé depuis /bin, arguments reçus",
               "espace utilisateur" in out and "[bonjour] [un] [deux]" in out and "0x4000" in out, out)
         out = vm.cmd("securite", 15)
-        check("securite : 9/9 abus d'appels système refusés", "9/9 tentatives refusées" in out and "ACCEPTÉ" not in out, out)
+        check("securite : 10/10 abus d'appels système refusés", "10/10 tentatives refusées" in out and "ACCEPTÉ" not in out, out)
 
         crashes = [("nul", "Défaut de page", "pointeur NULL"), ("noyau", "Défaut de page", "écriture à 0x00010000 (mémoire du noyau"),
                    ("ecran", "Défaut de page", "mémoire du noyau"), ("code", "Défaut de page", "accès interdit"),
@@ -321,7 +358,8 @@ def t_programs(image, tmpdir, capture):
         vm.cmd("isole &")
         vm.cmd("isole &")
         out = vm.cmd("attendre 1500")
-        check("isole x2 : même adresse, mémoires séparées", out.count(": OK, ma variable à 0x40002000") == 2 and "ÉCHEC" not in out, out)
+        addrs = re.findall(r": OK, ma variable à (0x[0-9a-f]+)", out)
+        check("isole x2 : même adresse, mémoires séparées", len(addrs) == 2 and addrs[0] == addrs[1] and "ÉCHEC" not in out, out)
 
         out = vm.cmd("fichiers", 15)
         check("fichiers : écriture, ajout, relecture par appels système",
@@ -377,6 +415,124 @@ def t_programs(image, tmpdir, capture):
         vm.close()
 
 
+def near(c, ref, tol=40):
+    return all(abs(a - b) <= tol for a, b in zip(c, ((ref >> 16) & 255, (ref >> 8) & 255, ref & 255)))
+
+
+def t_graphics(image, tmpdir, capture):
+    section("Mode graphique, souris, fenêtres")
+    disk = os.path.join(tmpdir, "gui.img")
+    make_disk(disk, "gui")
+    vm = VM(image, disk)
+    frac_out = ""
+    try:
+        boot = vm.boot()
+        check("graphisme 1024x768 et souris initialisés", "graphisme : 1024x768" in boot and "souris PS/2" in boot, boot)
+        out = vm.cmd("pci")
+        check("pci : carte graphique et contrôleur IDE trouvés", "carte graphique" in out and "contrôleur IDE" in out, out)
+        time.sleep(0.5)
+        pages0 = free_pages(vm)
+
+        vm.mouse_home(); time.sleep(0.3)
+        out = vm.cmd("fenetres")
+        vm.mouse_to(300, 200); time.sleep(0.3)
+        out2 = vm.cmd("fenetres")
+        check("souris PS/2 : position exacte (0,0 puis 300,200)", "souris en 0,0" in out and "souris en 300,200" in out2, (out, out2))
+
+        img = vm.pixel_grab()
+        check("bureau : barre du haut et fond dessinés",
+              near(img.getpixel((600, 10)), 0x161A22, 8) and near(img.getpixel((1000, 700)), 0x2C5364, 30), (img.getpixel((600, 10)), img.getpixel((1000, 700))))
+
+        w = vm.windows()["Terminal - shell Hermès"]
+        vm.mouse_to(w[1] + 200, w[2] + 10)
+        vm.monitor("mouse_button 1"); vm.mouse_to(w[1] + 500, w[2] + 110); vm.monitor("mouse_button 0")
+        time.sleep(0.3)
+        w2 = vm.windows()["Terminal - shell Hermès"]
+        check("glisser-déposer : le terminal suit la souris (+300, +100)", (w2[1], w2[2]) == (w[1] + 300, w[2] + 100), (w, w2))
+        vm.mouse_to(w2[1] + 200, w2[2] + 10)
+        vm.monitor("mouse_button 1"); vm.mouse_to(w[1] + 200, w[2] + 10); vm.monitor("mouse_button 0")
+
+        out = vm.cmd("ouvrir horloge") + vm.cmd("ouvrir moniteur")
+        time.sleep(1.5)
+        ws = vm.windows()
+        check("horloge et moniteur ouverts (applications noyau)", "Horloge" in ws and "Moniteur système" in ws, out)
+
+        vm.click(400, 14)                                 # bouton « Dessin » de la barre
+        time.sleep(1.5)
+        ws = vm.windows()
+        check("clic sur « Dessin » : programme isolé lancé dans sa fenêtre", ws.get("Dessin", (0,) * 6)[5] == "programme", ws)
+        d = ws.get("Dessin")
+        if d:
+            ox, oy = d[1] + 1, d[2] + 24                  # coin du contenu
+            vm.click(ox + 50, oy + 14)                    # couleur rouge
+            time.sleep(0.3)
+            vm.mouse_to(ox + 100, oy + 150); vm.monitor("mouse_button 1")
+            for x in range(140, 341, 40):
+                vm.mouse_to(ox + x, oy + 150)
+            vm.monitor("mouse_button 0")
+            time.sleep(0.8)
+            img = vm.pixel_grab()
+            red = [img.getpixel((ox + x, oy + 150)) for x in (120, 200, 300)]
+            check("dessin : trait rouge tracé à la souris (pixels lus à l'écran)", all(near(c, 0xE5484D) for c in red), red)
+            if capture:
+                vm.send("fractale &")
+                frac_out = vm.read_until("image calculée", 30)
+                vm.cmd("")
+                vm.screenshot(os.path.join(capture, "bureau.png"))
+            vm.click(d[1] + 60, d[2] + 12)                # redonne le premier plan à Dessin
+            time.sleep(0.3)
+            vm.monitor("sendkey e")                       # touche « e » : effacer (clavier -> fenêtre active)
+            time.sleep(0.8)
+            img = vm.pixel_grab()
+            c = img.getpixel((ox + 200, oy + 150))
+            check("clavier vers la fenêtre active : « e » efface le dessin", near(c, 0xFFFFFF, 10), c)
+            vm.click(d[1] + d[3] + 2 - 14, d[2] + 12)     # bouton de fermeture
+            time.sleep(0.8)
+            out = vm.cmd("ps")
+            check("bouton ✕ : fenêtre fermée et programme arrêté", "dessin" not in out.split("tâche(s)")[0] and "Dessin" not in vm.windows(), out)
+
+        if not frac_out:
+            vm.send("fractale &")
+            frac_out = vm.read_until("image calculée", 30)
+            vm.cmd("")
+        out = frac_out
+        f = vm.windows().get("Fractale de Mandelbrot")
+        check("fractale : programme graphique en virgule fixe", f is not None and "image calculée" in out, out)
+        if f:
+            fx, fy = f[1] + 1, f[2] + 24
+            before = vm.pixel_grab().crop((fx, fy, fx + 400, fy + 300)).tobytes()
+            vm.click(fx + 150, fy + 150)
+            time.sleep(6)
+            after = vm.pixel_grab().crop((fx, fy, fx + 400, fy + 300)).tobytes()
+            check("fractale : un clic zoome (l'image change)", before != after and len(set(after[::997])) > 5)
+            vm.click(f[1] + f[3] + 2 - 14, f[2] + 12)
+            time.sleep(0.5)
+
+        out = vm.cmd("securite", 15)
+        check("securite (mode graphique) : 10/10, dont dessiner chez un autre", "10/10" in out, out)
+        for t in ("Horloge", "Moniteur système"):
+            ws = vm.windows()
+            if t in ws:
+                vm.click(ws[t][1] + ws[t][3] + 2 - 14, ws[t][2] + 12)
+                time.sleep(1.5)
+        ws = vm.windows()
+        check("toutes les fenêtres d'applications fermées", list(ws) == ["Terminal - shell Hermès"], ws)
+        time.sleep(0.5)
+        pages1 = free_pages(vm)
+        check(f"aucune fuite mémoire après les fenêtres ({pages0} -> {pages1} pages)", pages0 == pages1, (pages0, pages1))
+    finally:
+        vm.close()
+
+    vm = VM(image, disk, ("-vga", "cirrus"))
+    try:
+        boot = vm.boot()
+        check("carte non compatible : repli en mode texte", "pas de carte compatible, mode texte" in boot and vm.cmd("calc 2 * 21").strip() == "42", boot[-300:])
+        out = vm.cmd("dessin")
+        check("mode texte : un programme graphique le signale proprement", "pas d'écran graphique" in out, out)
+    finally:
+        vm.close()
+
+
 def main():
     image = sys.argv[1] if len(sys.argv) > 1 else "build/hermes.img"
     capture = sys.argv[sys.argv.index("--capture") + 1] if "--capture" in sys.argv else None
@@ -385,6 +541,7 @@ def main():
         run(t_base, image, capture)
         run(t_disk, image, tmpdir, capture)
         run(t_programs, image, tmpdir, capture)
+        run(t_graphics, image, tmpdir, capture)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     ok = sum(results)

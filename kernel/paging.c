@@ -26,4 +26,10 @@ void paging_init(void) {
 
 u32 *paging_kernel_dir(void) { return page_dir; }
 
+void paging_map_identity(u32 phys, u32 size) {
+    for (u32 a = phys & ~0x3FFFFFu; a < phys + size && a >= (phys & ~0x3FFFFFu); a += 0x400000)
+        page_dir[a >> 22] = a | P_PRESENT | P_RW | P_4M;
+    __asm__ volatile("mov %%cr3, %%eax; mov %%eax, %%cr3" ::: "eax", "memory");
+}
+
 int paging_enabled(void) { u32 cr0; __asm__ volatile("mov %%cr0,%0" : "=r"(cr0)); return (cr0 >> 31) & 1; }

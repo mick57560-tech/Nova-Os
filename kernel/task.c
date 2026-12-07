@@ -139,6 +139,7 @@ void task_exit(void) {
 
 /* Fin du processus courant depuis une interruption (exit, faute, arrêt demandé) */
 struct regs *task_exit_current(struct regs *r, int code) {
+    if (tasks[cur].user) wm_destroy_owned(tasks[cur].id);
     tasks[cur].exit_code = code;
     tasks[cur].state = T_DEAD;
     if (tasks[cur].id == fg_pid) fg_pid = -1;
@@ -155,10 +156,23 @@ int task_kill(int id) {
             t->kill_pending = 1; t->exit_code = -2;
             if (t->state == T_SLEEP) t->state = T_READY;
         } else t->state = T_DEAD;
+        t->waiting_input = 0;
         irq_restore(f); return 0;
     }
     irq_restore(f);
     return -1;
+}
+
+/* Attente du clavier : à appeler interruptions masquées, après avoir vu la file vide */
+void task_block_input(void) {
+    if (!enabled() || tasks[cur].kill_pending) return;
+    tasks[cur].waiting_input = 1;
+    tasks[cur].wake = timer_ticks() + 50;                    /* filet de sécurité : 500 ms */
+    tasks[cur].state = T_SLEEP;
+}
+void task_wake_input(void) {
+    for (int i = 0; i < MAX_TASKS; i++)
+        if (tasks[i].waiting_input) { tasks[i].waiting_input = 0; if (tasks[i].state == T_SLEEP) tasks[i].state = T_READY; }
 }
 
 int task_should_die(void) { return enabled() && tasks[cur].kill_pending; }

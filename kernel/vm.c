@@ -18,7 +18,8 @@ u32 *vm_create(void) {
     if (!dir) return NULL;
     memset(dir, 0, 4096);
     u32 *k = paging_kernel_dir();
-    for (u32 i = 0; i < PDE_USER_FIRST; i++) dir[i] = k[i];      /* noyau partagé, sans bit U */
+    for (u32 i = 0; i < 1024; i++)                                /* noyau (et mémoire vidéo) partagés, sans bit U */
+        if (i < PDE_USER_FIRST || i >= PDE_USER_LAST) dir[i] = k[i];
     return dir;
 }
 

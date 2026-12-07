@@ -14,12 +14,15 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.4.0"
+#define HERMES_VERSION "0.5.0"
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
 static inline void outw(u16 p, u16 v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
 static inline u8   inb(u16 p)  { u8 v;  __asm__ volatile("inb %1,%0" : "=a"(v) : "Nd"(p)); return v; }
+static inline u16  inw(u16 p)  { u16 v; __asm__ volatile("inw %1,%0" : "=a"(v) : "Nd"(p)); return v; }
+static inline void outl(u16 p, u32 v) { __asm__ volatile("outl %0,%1" :: "a"(v), "Nd"(p)); }
+static inline u32  inl(u16 p)  { u32 v; __asm__ volatile("inl %1,%0" : "=a"(v) : "Nd"(p)); return v; }
 static inline void io_wait(void) { outb(0x80, 0); }
 static inline void cli(void) { __asm__ volatile("cli"); }
 static inline void sti(void) { __asm__ volatile("sti"); }
@@ -57,6 +60,12 @@ void console_clear(void);
 void console_set_color(u8 fg, u8 bg);
 void console_put_at(int x, int y, const char *s, u8 attr);
 void console_reserve_top(int n, u8 attr);
+void console_go_graphic(void);
+const u16 *console_cells(void);
+u32  console_take_dirty(void);
+void console_cursor(int *r, int *c);
+u8   console_cp437(u32 cp);
+int  utf8_len(const char *s);
 void serial_init(void);
 void serial_putc(char c);
 int  serial_received(void);
@@ -96,6 +105,8 @@ int  keyboard_layout_fr(void);
 struct e820_entry { u64 base; u64 len; u32 type; u32 acpi; } __attribute__((packed));
 void  mem_init(void);
 void *frame_alloc(void);
+void *frames_alloc_contig(u32 n);
+void  frames_free_contig(void *p, u32 n);
 void  frame_free(void *p);
 u32   mem_total_kb(void);
 u32   mem_free_frames(void);
@@ -156,6 +167,7 @@ int  paging_enabled(void);
 void gdt_init(void);
 void tss_set_kernel_stack(u32 esp0);
 u32 *paging_kernel_dir(void);
+void paging_map_identity(u32 phys, u32 size);
 u32 *vm_create(void);
 void *vm_map(u32 *dir, u32 va, int writable);
 void *vm_phys(u32 *dir, u32 va);
@@ -170,12 +182,15 @@ struct fdesc { int used, flags; u32 ino, off; };
 struct task {
     int id; char name[16]; int state; u32 esp; u8 *stack; u32 wake; u32 cpu_ticks;
     int user, parent, kill_pending, exit_code;     /* processus utilisateur */
+    int waiting_input;                             /* endormie jusqu'à une touche */
     u32 *dir; u32 brk, heap_start;
     struct fdesc fds[NFDS];
 };
 int  task_create_user(const char *name, u32 *dir, u32 entry, u32 user_esp, u32 brk);
 struct regs *task_exit_current(struct regs *r, int code);
 int  task_should_die(void);
+void task_block_input(void);
+void task_wake_input(void);
 struct task *task_current(void);
 int  task_wait(int pid, int *code);
 int  task_collect(int *pid, char name[16], int *code);
@@ -198,6 +213,54 @@ void task_exit(void) __attribute__((noreturn));
 int  task_kill(int id);
 int  task_current_id(void);
 int  task_list(struct task *out, int max);
+
+/* ---- PCI ---- */
+u32  pci_read(int bus, int dev, int fn, int off);
+int  pci_find(u16 vendor, u16 device, int *b, int *d, int *f);
+void pci_list(void);
+
+/* ---- graphisme ---- */
+#define GFX_TRANSPARENT 0xFF000000u
+struct rect { int x, y, w, h; };
+struct surface { u32 *px; int w, h; };
+extern struct surface screen;
+extern int gfx_on;
+int  gfx_init(int w, int h);
+void gfx_start(void);
+u32  gfx_lfb(void);
+int  rect_clip(struct rect *r, const struct rect *c);
+void gfx_fill(struct surface *s, const struct rect *clip, int x, int y, int w, int h, u32 c);
+void gfx_blit(struct surface *dst, const struct rect *clip, int dx, int dy, const struct surface *src, int sx, int sy, int w, int h);
+void gfx_char(struct surface *s, const struct rect *clip, int x, int y, u8 ch, u32 fg, u32 bg, int scale);
+int  gfx_text(struct surface *s, const struct rect *clip, int x, int y, const char *t, u32 fg, u32 bg, int scale);
+int  gfx_text_width(const char *t);
+void gfx_line(struct surface *s, const struct rect *clip, int x0, int y0, int x1, int y1, u32 c, int thick);
+void gfx_present(const struct rect *r);
+
+/* ---- souris ---- */
+struct mouse_ev { int dx, dy, buttons; };
+void mouse_init(void);
+int  mouse_poll(struct mouse_ev *e);
+void mouse_debug(void);
+
+/* ---- fenêtres ---- */
+enum { WK_TERM = 1, WK_KERNEL, WK_USER };
+enum { EV_DOWN = 1, EV_UP, EV_MOVE, EV_KEY, EV_CLOSE };
+struct gfx_event { int type, x, y, key; };
+void wm_init(void);
+int  wm_create(const char *title, int w, int h, int kind, int owner);
+void wm_destroy(int id);
+void wm_destroy_owned(int pid);
+struct surface *wm_surface(int id);
+int  wm_closed(int id);
+int  wm_owner(int id);
+void wm_invalidate(int id, int x, int y, int w, int h);
+int  wm_event_poll(int id, struct gfx_event *e);
+int  wm_key(const char *s);
+void wm_emergency(void);
+void wm_mouse_set(int x, int y, int buttons);
+void wm_list(void);
+int  apps_open(const char *name);
 
 /* ---- shell ---- */
 void shell_run(void);

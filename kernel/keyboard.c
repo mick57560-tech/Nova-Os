@@ -11,11 +11,19 @@ void input_push(char c) {
     if (c == 3 && task_foreground() > 0) { task_kill(task_foreground()); return; }
     u32 n = (head + 1) % BUF;
     if (n != tail) { buf[head] = c; head = n; }
+    task_wake_input();
 }
 static void push_str(const char *s) { while (*s) input_push(*s++); }
 
 int input_getc(void) {
-    while (head == tail) { if (task_should_die()) return -1; task_yield(); }
+    for (;;) {
+        if (task_should_die()) return -1;
+        u32 f = irq_save();
+        if (head != tail) { irq_restore(f); break; }
+        task_block_input();                          /* vérifier et s'endormir sans trou */
+        irq_restore(f);
+        task_yield();
+    }
     cli();
     char c = buf[tail]; tail = (tail + 1) % BUF;
     sti();
@@ -76,6 +84,7 @@ static void kbd_irq(struct regs *r) {
         s = (up ? (layout_fr ? fr_s : us_s) : (layout_fr ? fr_n : us_n))[k];
     }
     if (!s) return;
+    if (wm_key(s)) return;
     if (ctrl && s[1] == 0 && ((s[0] | 0x20) >= 'a' && (s[0] | 0x20) <= 'z')) { input_push((char)((s[0] | 0x20) - 'a' + 1)); return; }
     push_str(s);
 }

@@ -434,6 +434,22 @@ static void c_nul(int a, char **v) {
     volatile u32 *p = (volatile u32 *)0; u32 x = *p; (void)x;
 }
 
+/* ---------------- graphisme ---------------- */
+static void c_ouvrir(int a, char **v) {
+    if (a < 2) { kprintf("usage : ouvrir horloge|moniteur\n"); return; }
+    int r = apps_open(v[1]);
+    if (r == -1) kprintf("ouvrir : pas d'écran graphique\n");
+    else if (r == -2) kprintf("ouvrir : application inconnue « %s »\n", v[1]);
+    else kprintf("[%d] %s ouvert\n", r, v[1]);
+}
+static void c_fenetres(int a, char **v) { (void)a; (void)v; if (gfx_on) wm_list(); else kprintf("Mode texte : pas de fenêtres.\n"); }
+static void c_pci(int a, char **v) { (void)a; (void)v; pci_list(); }
+static void c_souris(int a, char **v) {
+    if (a == 1 && gfx_on) { mouse_debug(); return; }
+    if (a < 3 || !gfx_on) { kprintf("usage : souris <x> <y> [boutons]   (déplace le curseur)\n"); return; }
+    wm_mouse_set(atoi(v[1]), atoi(v[2]), a > 3 ? atoi(v[3]) : 0);
+}
+
 static void c_redemarrer(int a, char **v) { (void)a; (void)v; kprintf("Redémarrage...\n"); sys_reboot(); }
 static void c_eteindre(int a, char **v) { (void)a; (void)v; kprintf("Au revoir !\n"); sys_poweroff(); }
 
@@ -470,6 +486,10 @@ static const struct cmd cmds[] = {
     { "lancer",     "<programme>",    "lance une tâche en parallèle",       c_lancer },
     { "tuer",       "<pid>",          "arrête une tâche",                   c_tuer },
     { "nul",        "",               "lit le pointeur NULL (démo)",        c_nul },
+    { "ouvrir",     "<application>",  "ouvre horloge ou moniteur",          c_ouvrir },
+    { "fenetres",   "",               "liste les fenêtres",                 c_fenetres },
+    { "souris",     "<x> <y> [b]",    "déplace la souris (tests)",          c_souris },
+    { "pci",        "",               "liste les périphériques PCI",        c_pci },
     { "redemarrer", "",               "redémarre la machine",               c_redemarrer },
     { "eteindre",   "",               "éteint la machine",                  c_eteindre },
     { 0, 0, 0, 0 }

@@ -55,6 +55,7 @@ void panic(const char *msg) {
     cli();
     console_set_color(15, 4);
     kprintf("\n*** PANIQUE NOYAU : %s ***\nSystème arrêté.\n", msg);
+    wm_emergency();
     for (;;) hlt();
 }
 

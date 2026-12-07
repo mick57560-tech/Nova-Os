@@ -87,4 +87,5 @@ test: $(B)/hermes.img $(PROGS)
 clean:
 	rm -rf build
 
+.SECONDARY:
 .PHONY: all disque installer run run-serial test clean

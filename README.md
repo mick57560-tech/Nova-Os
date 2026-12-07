@@ -1,12 +1,12 @@
 # Hermès OS
 
 Un système d'exploitation **écrit de zéro** pour PC x86 : chargeur d'amorçage,
-noyau, pilotes, système de fichiers, shell et programmes isolés. **Aucun** Linux, Android,
+noyau, pilotes, système de fichiers, shell, programmes isolés et bureau graphique. **Aucun** Linux, Android,
 Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 
-![Démarrage](docs/demarrage.png)
+![Bureau](docs/bureau.png)
 
-## Ce qui fonctionne (v0.4.0)
+## Ce qui fonctionne (v0.5.0)
 
 | Composant | Fichier | Détail |
 |---|---|---|
@@ -22,6 +22,9 @@ Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 | Fichiers | `kernel/hmfs.c` | **HermèsFS** : système de fichiers persistant maison (voir ci-dessous) |
 | Protection | `kernel/gdt.c`, `kernel/vm.c` | Anneaux 0/3, TSS, un espace d'adressage par programme |
 | Programmes | `kernel/process.c` | Chargeur ELF, 12 appels système vérifiés, fautes isolées |
+| Graphisme | `kernel/gfx.c`, `kernel/pci.c` | 1024×768 32 bits (contrôleur VBE Bochs/QEMU trouvé par le bus PCI), repli en mode texte |
+| Souris | `kernel/mouse.c` | PS/2, paquets de 3 octets, resynchronisation |
+| Bureau | `kernel/wm.c`, `kernel/apps.c` | Fenêtres (premier plan, glisser, fermer), barre du haut, terminal graphique, horloge, moniteur |
 | Shell | `kernel/shell.c` | 35 commandes en français, lance les programmes de `/bin` (`&` = arrière-plan), Ctrl+C |
 
 ## HermèsFS, le système de fichiers
@@ -49,6 +52,22 @@ python3 tools/hmfs.py verifier disque.img
 
 ![Disque](docs/disque.png)
 
+## Bureau graphique
+
+Au démarrage, si la carte graphique est compatible (QEMU, Bochs, VirtualBox),
+Hermès passe en 1024×768 et affiche un bureau :
+
+- **barre du haut** : boutons Terminal, Horloge, Moniteur, Dessin, Fractale, et l'heure ;
+- **fenêtres** : un clic les met au premier plan, on les déplace par leur titre,
+  le bouton ✕ les ferme ;
+- **le shell** tourne dans la fenêtre « Terminal » ;
+- **les programmes isolés** peuvent ouvrir leurs propres fenêtres (3 appels
+  système : créer, envoyer une image, lire les événements souris/clavier). Un
+  programme ne peut pas dessiner dans la fenêtre d'un autre ;
+- seules les zones modifiées sont redessinées.
+
+Sinon, Hermès reste en mode texte comme avant.
+
 ## Programmes isolés
 
 Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
@@ -71,8 +90,10 @@ Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
 | `fichiers` | écrit/relit un fichier et utilise le tas |
 | `isole` | prouve que deux programmes ne partagent pas leur mémoire |
 | `boucle` | calcule à l'infini (essayez `boucle &`, `ps`, `tuer`) |
-| `securite` | tente 9 abus d'appels système : tous doivent être refusés |
+| `securite` | tente 10 abus d'appels système : tous doivent être refusés |
 | `plante <mode>` | 8 façons de planter (`nul`, `noyau`, `code`, `port`...) |
+| `dessin` | dessin à la souris : palette, gomme, « e » pour effacer (graphique) |
+| `fractale` | ensemble de Mandelbrot en virgule fixe, clic = zoom (graphique) |
 
 ![Programmes](docs/programmes.png)
 
@@ -86,7 +107,7 @@ Prérequis : `gcc` (avec `-m32`), `nasm`, `binutils`, `make`, `python3`, `qemu-s
 ```bash
 make            # produit build/hermes.img (~50 Ko)
 make run        # installe les programmes et lance QEMU avec le disque disque.img
-make test       # 73 tests de bout en bout automatisés
+make test       # 90 tests de bout en bout automatisés
 ```
 
 Sur une vraie machine (BIOS / mode Legacy) : `dd if=build/hermes.img of=/dev/sdX`
@@ -99,6 +120,7 @@ sur une clé USB (⚠ efface la clé). Le disque de données doit être un disqu
 - **Fichiers** : `ls`, `cat`, `ecrire`, `ajouter`, `rm`, `mkdir`, `cd`, `pwd`, `mv`, `cp`, `arbre`
 - **Disques** : `disques`, `df`, `formater <disque> [nom]`, `monter <disque>`
 - **Processus** : `ps`, `tuer <pid>`, `lancer horloge|compteur|premiers` (tâches noyau), tout programme de `/bin` (avec `&` en arrière-plan)
+- **Graphisme** : `ouvrir horloge|moniteur`, `fenetres`, `souris`, `pci`
 - **Divers** : `echo`, `calc`, `attendre`, `panique`, `nul`
 
 ![Multitâche](docs/multitache.png)
@@ -106,7 +128,8 @@ sur une clé USB (⚠ efface la clé). Le disque de données doit être un disqu
 ## Tests
 
 `make test` démarre Hermès dans QEMU et le pilote par le port série :
-noyau, shell, processus, exceptions, puis le disque. Il prépare un disque depuis le PC,
+noyau, shell, processus, exceptions, le disque, puis le bureau avec la vraie souris
+et le vrai clavier (glisser une fenêtre, dessiner un trait et vérifier ses pixels à l'écran...). Il prépare un disque depuis le PC,
 fait travailler Hermès dessus, **l'éteint, le redémarre**, vérifie que tout est
 toujours là, et fait enfin contrôler le disque par `tools/hmfs.py`.
 
@@ -120,4 +143,5 @@ toujours là, et fait enfin contrôler le disque par `tools/hmfs.py`.
 | `0xA0000` | police VGA (plan 2), le temps de la reprogrammer |
 | `0x100000` | bitmap des pages physiques, puis tas noyau de 4 Mio |
 | `0x40000000` | programme utilisateur (privé à chaque processus) |
+| `0xFD000000` | mémoire vidéo linéaire (selon la carte PCI) |
 | `0x7FFF0000` | pile du programme (64 Kio) |

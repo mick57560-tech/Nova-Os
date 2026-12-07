@@ -46,6 +46,16 @@ void kmain(void) {
         ok(b);
     }
     tasking_init();      ok("multitâche préemptif (tourniquet, 10 ms)");
+    if (gfx_init(1024, 768) == 0) {
+        char b[96];
+        snprintf(b, sizeof b, "graphisme : 1024x768, 32 bits, mémoire vidéo en %p", (void *)gfx_lfb());
+        console_go_graphic();                               /* copie le texte AVANT de changer de mode */
+        gfx_start();
+        mouse_init();
+        wm_init();
+        ok(b);
+        ok("souris PS/2 et gestionnaire de fenêtres");
+    } else kprintf("  [ -- ] graphisme : pas de carte compatible, mode texte\n");
     sti();
     kprintf("\nTapez « aide » pour commencer.\n\n");
     shell_run();

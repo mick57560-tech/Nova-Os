@@ -31,6 +31,16 @@ int  unlink(const char *path);
 int  mkdir(const char *path);
 int  syscall3(int n, u32 a, u32 b, u32 c);
 
+/* fenêtres graphiques */
+enum { EV_DOWN = 1, EV_UP, EV_MOVE, EV_KEY, EV_CLOSE };
+struct event { int type, x, y, key; };
+struct canvas { u32 *px; int w, h; };
+int  win_create(int w, int h, const char *title);         /* identifiant, ou < 0 */
+int  win_blit(int win, const struct canvas *c, int x, int y, int w, int h);  /* envoie une zone */
+int  win_event(int win, struct event *e);                   /* 1 = événement, 0 = rien */
+void canvas_fill(struct canvas *c, int x, int y, int w, int h, u32 color);
+void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, u32 color, int thick);
+
 /* bibliothèque */
 void  *memset(void *d, int c, size_t n);
 void  *memcpy(void *d, const void *s, size_t n);

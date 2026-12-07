@@ -123,3 +123,20 @@ void mem_print_map(void) {
     for (u32 i = 0; i < count; i++)
         kprintf("  %016llx - %016llx  %s\n", e[i].base, e[i].base + e[i].len - 1, types[e[i].type <= 5 ? e[i].type : 0]);
 }
+
+/* n pages physiques consécutives (tampons d'image) ; NULL si impossible */
+void *frames_alloc_contig(u32 n) {
+    u32 fl = irq_save(), run = 0;
+    for (u32 f = 256; f < nframes; f++) {                  /* au-dessus de 1 Mio */
+        if (bitmap[f >> 3] & (1 << (f & 7))) { run = 0; continue; }
+        if (++run == n) {
+            u32 first = f + 1 - n;
+            for (u32 k = first; k <= f; k++) set_used(k);
+            irq_restore(fl);
+            return (void *)(first * PAGE);
+        }
+    }
+    irq_restore(fl);
+    return NULL;
+}
+void frames_free_contig(void *p, u32 n) { for (u32 k = 0; k < n; k++) frame_free((u8 *)p + k * PAGE); }

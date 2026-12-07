@@ -6,7 +6,6 @@ struct ata { u16 io, ctrl; u8 slave; };
 static struct ata ata_priv[4];
 static struct blkdev ata_dev[4];
 
-static inline u16 inw(u16 p) { u16 v; __asm__ volatile("inw %1,%0" : "=a"(v) : "Nd"(p)); return v; }
 
 static void delay400(struct ata *a) { for (int i = 0; i < 4; i++) inb(a->ctrl); }
 

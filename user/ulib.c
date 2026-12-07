@@ -47,6 +47,41 @@ const char *strerror(int e) {
     case -4: return "est un dossier";       case -6: return "disque plein";
     case -9: return "aucun disque monté";   case -14: return "adresse invalide";
     case -15: return "descripteur invalide"; case -17: return "mémoire insuffisante";
+    case -18: return "pas d'écran graphique";
     }
     return "erreur";
+}
+
+/* ---- fenêtres ---- */
+int win_create(int w, int h, const char *title) { return syscall3(12, (u32)w, (u32)h, (u32)title); }
+int win_event(int win, struct event *e)          { return syscall3(14, (u32)win, (u32)e, 0); }
+
+/* Envoie le rectangle (x,y,w,h) de la toile : on le recopie d'abord dans un tampon compact */
+int win_blit(int win, const struct canvas *c, int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > c->w) w = c->w - x;
+    if (y + h > c->h) h = c->h - y;
+    if (w <= 0 || h <= 0) return 0;
+    static u32 *tmp; static int cap;
+    if (cap < w * h) { tmp = malloc((size_t)(w * h * 4)); cap = tmp ? w * h : 0; if (!tmp) return -17; }
+    for (int j = 0; j < h; j++) memcpy(tmp + j * w, c->px + (y + j) * c->w + x, (size_t)w * 4);
+    struct { int x, y, w, h; u32 *px; } b = { x, y, w, h, tmp };
+    return syscall3(13, (u32)win, (u32)&b, 0);
+}
+
+void canvas_fill(struct canvas *c, int x, int y, int w, int h, u32 color) {
+    for (int j = y < 0 ? 0 : y; j < y + h && j < c->h; j++)
+        for (int i = x < 0 ? 0 : x; i < x + w && i < c->w; i++) c->px[j * c->w + i] = color;
+}
+void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, u32 color, int thick) {
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0;
+    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+    for (;;) {
+        canvas_fill(c, x0 - thick / 2, y0 - thick / 2, thick, thick, color);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
 }
