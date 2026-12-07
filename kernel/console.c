@@ -7,6 +7,7 @@
 #define COM1     0x3F8
 
 static int row, col;
+static int top;                 /* lignes réservées en haut (barre d'état) */
 static u8  color = 0x07;
 
 /* ---------------- port série ---------------- */
@@ -35,7 +36,7 @@ static void cursor_update(void) {
 }
 static void scroll(void) {
     if (row < ROWS) return;
-    for (int i = 0; i < (ROWS - 1) * COLS; i++) VGA[i] = VGA[i + COLS];
+    for (int i = top * COLS; i < (ROWS - 1) * COLS; i++) VGA[i] = VGA[i + COLS];
     for (int i = (ROWS - 1) * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
     row = ROWS - 1;
 }
@@ -43,7 +44,7 @@ static void vga_put(u8 ch) {
     switch (ch) {
     case '\n': col = 0; row++; break;
     case '\r': col = 0; break;
-    case '\b': if (col > 0) col--; else if (row > 0) { row--; col = COLS - 1; }
+    case '\b': if (col > 0) col--; else if (row > top) { row--; col = COLS - 1; }
                VGA[row * COLS + col] = (u16)(color << 8 | ' '); break;
     case '\t': col = (col + 8) & ~7; break;
     default:   VGA[row * COLS + col] = (u16)(color << 8 | ch); col++;
@@ -83,18 +84,37 @@ static void vga_utf8(u8 b) {
 }
 
 void console_putc(char c) {
+    u32 f = irq_save();
     if (c == '\n') serial_putc('\r');
     if (c == '\b') { serial_putc('\b'); serial_putc(' '); serial_putc('\b'); }
     else serial_putc(c);
     vga_utf8((u8)c);
     cursor_update();
+    irq_restore(f);
 }
-void console_write(const char *s) { while (*s) console_putc(*s++); }
+void console_write(const char *s) { u32 f = irq_save(); while (*s) console_putc(*s++); irq_restore(f); }
+/* Écrit directement à l'écran sans bouger le curseur (barre d'état) */
+void console_put_at(int x, int y, const char *s, u8 attr) {
+    u32 f = irq_save();
+    for (; *s && x < COLS; s++) {
+        u8 b = (u8)*s; u32 cp = b;
+        if (b >= 0xC0) { int n = b >= 0xE0 ? 2 : 1; cp = b & (n == 2 ? 0x0F : 0x1F); while (n-- && (s[1] & 0xC0) == 0x80) cp = (cp << 6) | (*++s & 0x3F); }
+        VGA[y * COLS + x++] = (u16)(attr << 8 | to_cp437(cp));
+    }
+    irq_restore(f);
+}
 void console_clear(void) {
-    for (int i = 0; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
-    row = col = 0; cursor_update();
+    for (int i = top * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
+    row = top; col = 0; cursor_update();
     serial_putc('\033'); serial_putc('['); serial_putc('2'); serial_putc('J');
     serial_putc('\033'); serial_putc('['); serial_putc('H');
 }
 void console_set_color(u8 fg, u8 bg) { color = (u8)((bg & 0x0F) << 4 | (fg & 0x0F)); }
 void console_init(void) { console_clear(); }
+void console_reserve_top(int n, u8 attr) {
+    u32 f = irq_save();
+    for (int i = top * COLS; i < n * COLS; i++) VGA[i] = (u16)(attr << 8 | ' ');
+    top = n; if (row < top) { row = top; col = 0; }
+    cursor_update();
+    irq_restore(f);
+}

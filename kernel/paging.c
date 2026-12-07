@@ -1,0 +1,26 @@
+/* Hermès OS - mémoire virtuelle : pagination x86 (identité, page 0 interdite) */
+#include "hermes.h"
+
+static u32 page_dir[1024]    __attribute__((aligned(4096)));
+static u32 first_table[1024] __attribute__((aligned(4096)));
+
+#define P_PRESENT 0x01
+#define P_RW      0x02
+#define P_4M      0x80
+
+void paging_init(void) {
+    /* 0-4 Mio en pages de 4 Kio, la page 0 absente : un pointeur NULL déclenche un défaut de page */
+    first_table[0] = 0;
+    for (u32 i = 1; i < 1024; i++) first_table[i] = (i << 12) | P_PRESENT | P_RW;
+    page_dir[0] = (u32)first_table | P_PRESENT | P_RW;
+    /* Reste de la RAM : grandes pages de 4 Mio en identité */
+    u32 top_4m = (mem_total_frames() + 1023) / 1024;
+    for (u32 i = 1; i < 1024; i++) page_dir[i] = i < top_4m ? (i << 22) | P_PRESENT | P_RW | P_4M : 0;
+    u32 cr4; __asm__ volatile("mov %%cr4,%0" : "=r"(cr4));
+    __asm__ volatile("mov %0,%%cr4" :: "r"(cr4 | 0x10));            /* PSE */
+    __asm__ volatile("mov %0,%%cr3" :: "r"(page_dir));
+    u32 cr0; __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
+    __asm__ volatile("mov %0,%%cr0" :: "r"(cr0 | 0x80000000u));     /* PG */
+}
+
+int paging_enabled(void) { u32 cr0; __asm__ volatile("mov %%cr0,%0" : "=r"(cr0)); return (cr0 >> 31) & 1; }

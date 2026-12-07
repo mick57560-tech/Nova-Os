@@ -18,6 +18,8 @@ static void ok(const char *what) {
 void kmain(void) {
     serial_init();
     console_init();
+    console_reserve_top(1, 0x70);                         /* barre d'état fixe */
+    console_put_at(0, 0, " Hermès OS " HERMES_VERSION " ", 0x70);
     banner();
     ok("console VGA + port série COM1");
     idt_init();          ok("table des interruptions (IDT) et PIC 8259");
@@ -27,9 +29,11 @@ void kmain(void) {
         snprintf(b, sizeof b, "mémoire : %u Mio, %u pages libres", mem_total_kb() / 1024, mem_free_frames());
         ok(b);
     }
+    paging_init();       ok("mémoire virtuelle : pagination, page 0 protégée");
     timer_init(100);     ok("minuterie PIT à 100 Hz");
     keyboard_init();     ok("clavier PS/2 (AZERTY) + entrée série");
     ramfs_init();        ok("système de fichiers en mémoire");
+    tasking_init();      ok("multitâche préemptif (tourniquet, 10 ms)");
     sti();
     kprintf("\nTapez « aide » pour commencer.\n\n");
     shell_run();

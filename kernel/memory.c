@@ -30,7 +30,9 @@ static void heap_init(void *start, u32 size) {
     heap->magic = MAGIC; heap->size = size - sizeof(struct block); heap->free = 1; heap->next = NULL;
 }
 
-void *kmalloc(size_t n) {
+static void *kmalloc_locked(size_t n);
+void *kmalloc(size_t n) { u32 f = irq_save(); void *p = kmalloc_locked(n); irq_restore(f); return p; }
+static void *kmalloc_locked(size_t n) {
     if (!n) return NULL;
     n = (n + 15) & ~15u;
     for (struct block *b = heap; b; b = b->next) {
@@ -48,7 +50,9 @@ void *kmalloc(size_t n) {
     return NULL;
 }
 
-void kfree(void *p) {
+static void kfree_locked(void *p);
+void kfree(void *p) { u32 f = irq_save(); kfree_locked(p); irq_restore(f); }
+static void kfree_locked(void *p) {
     if (!p) return;
     struct block *b = (struct block *)p - 1;
     if (b->magic != MAGIC || b->free) panic("kfree : pointeur invalide ou double libération");
@@ -61,8 +65,10 @@ void kfree(void *p) {
 }
 
 void heap_stats(u32 *used, u32 *free_, u32 *blocks) {
+    u32 f = irq_save();
     *used = *free_ = *blocks = 0;
     for (struct block *b = heap; b; b = b->next) { (*blocks)++; if (b->free) *free_ += b->size; else *used += b->size; }
+    irq_restore(f);
 }
 
 /* ---------------- initialisation ---------------- */
@@ -93,16 +99,18 @@ void mem_init(void) {
 }
 
 void *frame_alloc(void) {
+    u32 fl = irq_save();
     for (u32 i = 0; i < (nframes + 7) / 8; i++) {
         if (bitmap[i] == 0xFF) continue;
         for (int b = 0; b < 8; b++) {
             u32 f = i * 8 + b;
-            if (f < nframes && !(bitmap[i] & (1 << b))) { set_used(f); return (void *)(f * PAGE); }
+            if (f < nframes && !(bitmap[i] & (1 << b))) { set_used(f); irq_restore(fl); return (void *)(f * PAGE); }
         }
     }
+    irq_restore(fl);
     return NULL;
 }
-void frame_free(void *p) { set_free((u32)p / PAGE); }
+void frame_free(void *p) { u32 f = irq_save(); set_free((u32)p / PAGE); irq_restore(f); }
 u32  mem_total_kb(void) { return total_kb; }
 u32  mem_free_frames(void) { return nfree; }
 u32  mem_total_frames(void) { return nframes; }

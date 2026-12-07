@@ -147,8 +147,11 @@ static void c_attendre(int a, char **v) { sleep_ms(a > 1 ? (u32)atoi(v[1]) : 100
 
 static int test_fail;
 #define CHECK(cond, what) do { if (cond) kprintf("  [OK]    %s\n", what); else { kprintf("  [ECHEC] %s\n", what); test_fail++; } } while (0)
+static volatile u32 test_counters[2];
+static void test_worker(void *p) { volatile u32 *c = p; for (;;) (*c)++; }   /* boucle sans pause */
 static void c_test(int a, char **v) {
     (void)a; (void)v; test_fail = 0;
+    struct task tl0[32]; int base_tasks = task_list(tl0, 32);
     kprintf("Autotests du noyau :\n");
     char b[64];
     snprintf(b, sizeof b, "%d|%5u|%-3s|%x|%08X|%lld", -42, 7u, "ab", 255u, 0xBEEFu, -1234567890123LL);
@@ -172,6 +175,18 @@ static void c_test(int a, char **v) {
     CHECK(ramfs_remove("t.tmp") == 0 && !ramfs_read("t.tmp", NULL), "ramfs : suppression");
     u32 t0 = timer_ticks(); sleep_ms(100); u32 dt = timer_ticks() - t0;
     CHECK(dt >= 9 && dt <= 12, "minuterie PIT : sommeil de 100 ms");
+    CHECK(paging_enabled(), "pagination activée (CR0.PG)");
+    test_counters[0] = test_counters[1] = 0;
+    int ta = task_create("test-a", test_worker, (void *)&test_counters[0]);
+    int tb = task_create("test-b", test_worker, (void *)&test_counters[1]);
+    sleep_ms(200);
+    u32 ca = test_counters[0], cb = test_counters[1];
+    CHECK(ta > 0 && tb > 0 && ca > 1000 && cb > 1000, "préemption : 2 tâches de calcul progressent en parallèle");
+    task_kill(ta); task_kill(tb); sleep_ms(30);
+    ca = test_counters[0]; sleep_ms(50);
+    CHECK(test_counters[0] == ca, "tuer : une tâche arrêtée ne tourne plus");
+    struct task tl[32]; int nt = task_list(tl, 32);
+    CHECK(nt == base_tasks, "ps : retour au nombre de tâches initial");
     if (test_fail) kprintf("RESULTAT : %d test(s) en ECHEC\n", test_fail);
     else kprintf("RESULTAT : tous les tests sont passés\n");
 }
@@ -180,6 +195,80 @@ static void c_panique(int a, char **v) {
     /* vraie instruction DIV : en C, 1/0 est un comportement indéfini que GCC supprime */
     __asm__ volatile("xor %%ecx, %%ecx; mov $1, %%eax; xor %%edx, %%edx; div %%ecx" ::: "eax", "ecx", "edx");
 }
+/* ---------------- processus ---------------- */
+static const char *state_name(int s) { return s == T_READY ? "prête" : s == T_SLEEP ? "endormie" : "?"; }
+static void c_ps(int a, char **v) {
+    (void)a; (void)v;
+    struct task t[32]; int n = task_list(t, 32);
+    u32 total = timer_ticks(); if (!total) total = 1;
+    kprintf("  PID  NOM              ÉTAT       CPU\n");
+    for (int i = 0; i < n; i++)
+        kprintf("  %3d  %-16s %-10s %3u%%\n", t[i].id, t[i].name, state_name(t[i].state), t[i].cpu_ticks * 100 / total);
+    kprintf("%d tâche(s), tâche courante : %d\n", n, task_current_id());
+}
+
+static void prog_horloge(void *a) {
+    (void)a;
+    for (;;) {
+        struct rtc_time t; rtc_read(&t); char b[16];
+        snprintf(b, sizeof b, " %02d:%02d:%02d ", t.hour, t.min, t.sec);
+        console_put_at(70, 0, b, 0x1F);              /* colonnes 70-79 */
+        sleep_ms(1000);
+    }
+}
+static void prog_compteur(void *a) {
+    (void)a;
+    static const char spin[] = "|/-\\";
+    for (u32 n = 0;; n++) {
+        char b[24]; snprintf(b, sizeof b, " %c compteur %6u ", spin[n % 4], n);
+        console_put_at(48, 0, b, 0x2F);              /* colonnes 48-66 */
+        sleep_ms(100);
+    }
+}
+static void prog_premiers(void *a) {           /* calcul intensif, jamais de pause volontaire */
+    (void)a; u32 count = 0;
+    for (u32 n = 2;; n++) {
+        int prime = 1;
+        for (u32 d = 2; d * d <= n; d++) if (n % d == 0) { prime = 0; break; }
+        if (prime && (++count % 500) == 0) {
+            char b[32]; snprintf(b, sizeof b, " %6u premiers <%8u ", count, n);
+            console_put_at(17, 0, b, 0x4F);          /* colonnes 17-46 */
+        }
+    }
+}
+static const struct { const char *name; void (*fn)(void *); const char *desc; } progs[] = {
+    { "horloge",  prog_horloge,  "heure en haut à droite, chaque seconde" },
+    { "compteur", prog_compteur, "compteur animé, 10 fois par seconde" },
+    { "premiers", prog_premiers, "cherche des nombres premiers sans s'arrêter" },
+};
+static void c_lancer(int a, char **v) {
+    if (a < 2) {
+        kprintf("usage : lancer <programme>\nProgrammes :\n");
+        for (unsigned i = 0; i < sizeof progs / sizeof progs[0]; i++) kprintf("  %-10s %s\n", progs[i].name, progs[i].desc);
+        return;
+    }
+    for (unsigned i = 0; i < sizeof progs / sizeof progs[0]; i++)
+        if (!strcmp(v[1], progs[i].name)) {
+            int id = task_create(progs[i].name, progs[i].fn, NULL);
+            if (id < 0) kprintf("lancer : plus de place pour une tâche\n");
+            else kprintf("[%d] %s lancé\n", id, progs[i].name);
+            return;
+        }
+    kprintf("lancer : programme inconnu « %s »\n", v[1]);
+}
+static void c_tuer(int a, char **v) {
+    if (a < 2) { kprintf("usage : tuer <pid>\n"); return; }
+    int r = task_kill(atoi(v[1]));
+    if (r == -2) kprintf("tuer : la tâche %s est protégée\n", v[1]);
+    else if (r) kprintf("tuer : pas de tâche %s\n", v[1]);
+    else kprintf("tâche %s arrêtée\n", v[1]);
+}
+static void c_nul(int a, char **v) {
+    (void)a; (void)v;
+    kprintf("Lecture à l'adresse 0...\n");
+    volatile u32 *p = (volatile u32 *)0; u32 x = *p; (void)x;
+}
+
 static void c_redemarrer(int a, char **v) { (void)a; (void)v; kprintf("Redémarrage...\n"); sys_reboot(); }
 static void c_eteindre(int a, char **v) { (void)a; (void)v; kprintf("Au revoir !\n"); sys_poweroff(); }
 
@@ -202,6 +291,10 @@ static const struct cmd cmds[] = {
     { "attendre",   "[ms]",           "pause",                              c_attendre },
     { "test",       "",               "autotests du noyau",                 c_test },
     { "panique",    "",               "provoque une exception (démo)",      c_panique },
+    { "ps",         "",               "liste les tâches en cours",          c_ps },
+    { "lancer",     "<programme>",    "lance une tâche en parallèle",       c_lancer },
+    { "tuer",       "<pid>",          "arrête une tâche",                   c_tuer },
+    { "nul",        "",               "lit le pointeur NULL (démo)",        c_nul },
     { "redemarrer", "",               "redémarre la machine",               c_redemarrer },
     { "eteindre",   "",               "éteint la machine",                  c_eteindre },
     { 0, 0, 0, 0 }

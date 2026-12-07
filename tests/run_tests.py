@@ -82,7 +82,7 @@ def main():
     try:
         boot = vm.read_until(PROMPT, 15)
         check("démarrage jusqu'au shell", "Tapez « aide »" in boot, boot)
-        check("6 sous-systèmes initialisés", boot.count("[ OK ]") == 6, boot)
+        check("8 sous-systèmes initialisés", boot.count("[ OK ]") == 8, boot)
 
         out = vm.cmd("test", 15)
         check("autotests du noyau", "tous les tests sont passés" in out, out)
@@ -121,11 +121,38 @@ def main():
         out = vm.cmd("echo xé\x7fok")   # é = 2 octets, effacé d'un seul coup
         check("effacement arrière UTF-8", out.endswith("xok\n"), out)
 
+        out = vm.cmd("ps")
+        check("ps : shell + repos", "shell" in out and "repos" in out and "2 tâche(s)" in out, out)
+        out = vm.cmd("lancer premiers") + vm.cmd("lancer compteur") + vm.cmd("lancer horloge")
+        check("lancer 3 programmes", out.count("lancé") == 3, out)
+        vm.cmd("attendre 1500")
+        out = vm.cmd("ps")
+        m = re.search(r"(\d+)  premiers\s+prête\s+(\d+)%", out)
+        check("ps : 5 tâches, « premiers » consomme le CPU", "5 tâche(s)" in out and m and int(m.group(2)) > 10, out)
+        out = vm.cmd("calc 2 + 2")
+        check("le shell reste réactif pendant le calcul", out.strip() == "4", out)
+
         if capture:
             vm.cmd("info")
             vm.screenshot(capture)
             print(f"  capture d'écran VGA : {capture}")
 
+        pid = m.group(1) if m else "99"
+        out = vm.cmd(f"tuer {pid}") + vm.cmd("tuer 0")
+        check("tuer une tâche / shell protégé", "arrêtée" in out and "protégée" in out, out)
+        out = vm.cmd("ps")
+        check("ps : 4 tâches après tuer", "4 tâche(s)" in out and "premiers" not in out, out)
+        vm.close()
+
+        vm = VM(image)
+        vm.read_until(PROMPT, 15)
+        vm.send("nul")
+        out = vm.read_until("Système arrêté.", 10)
+        check("pointeur NULL -> défaut de page", "Défaut de page" in out and "page absente" in out and "CR2=0x00000000" in out, out)
+        vm.close()
+
+        vm = VM(image)
+        vm.read_until(PROMPT, 15)
         vm.send("panique")
         out = vm.read_until("Système arrêté.", 10)
         check("exception processeur interceptée", "EXCEPTION 0 : Division par zéro" in out, out)

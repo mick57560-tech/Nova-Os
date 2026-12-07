@@ -6,7 +6,7 @@ struct idt_ptr   { u16 limit; u32 base; } __attribute__((packed));
 
 static struct idt_entry idt[256];
 static irq_handler_t handlers[16];
-extern u32 isr_table[48];
+extern u32 isr_table[49];
 
 static const char *exc_names[32] = {
     "Division par zéro", "Débogage", "NMI", "Point d'arrêt", "Débordement",
@@ -43,7 +43,7 @@ void irq_install(int irq, irq_handler_t h) { handlers[irq] = h; irq_unmask(irq);
 
 void idt_init(void) {
     pic_remap();
-    for (int i = 0; i < 48; i++) set_gate(i, isr_table[i]);
+    for (int i = 0; i < 49; i++) set_gate(i, isr_table[i]);
     struct idt_ptr p = { sizeof idt - 1, (u32)idt };
     __asm__ volatile("lidt %0" :: "m"(p));
 }
@@ -55,7 +55,7 @@ void panic(const char *msg) {
     for (;;) hlt();
 }
 
-void isr_dispatch(struct regs *r) {
+struct regs *isr_dispatch(struct regs *r) {
     if (r->int_no < 32) {
         u32 cr2; __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
         cli();
@@ -63,11 +63,18 @@ void isr_dispatch(struct regs *r) {
         kprintf("\n*** EXCEPTION %u : %s ***\n", r->int_no, exc_names[r->int_no]);
         kprintf("EIP=%p  CS=%x  EFLAGS=%x  ERR=%x  CR2=%p\n", (void *)r->eip, r->cs, r->eflags, r->err_code, (void *)cr2);
         kprintf("EAX=%p EBX=%p ECX=%p EDX=%p\n", (void *)r->eax, (void *)r->ebx, (void *)r->ecx, (void *)r->edx);
-        kprintf("ESI=%p EDI=%p EBP=%p\n", (void *)r->esi, (void *)r->edi, (void *)r->ebp);
+        kprintf("ESI=%p EDI=%p EBP=%p  tâche n°%d\n", (void *)r->esi, (void *)r->edi, (void *)r->ebp, task_current_id());
+        if (r->int_no == 14)
+            kprintf("Accès %s en %s à l'adresse %p (%s)\n", r->err_code & 2 ? "écriture" : "lecture",
+                    r->err_code & 4 ? "mode utilisateur" : "mode noyau", (void *)cr2,
+                    r->err_code & 1 ? "violation de protection" : "page absente");
         panic("exception processeur non gérée");
     }
+    if (r->int_no == 48) return schedule(r);                 /* task_yield() */
     int irq = (int)r->int_no - 32;
     if (handlers[irq]) handlers[irq](r);
     if (irq >= 8) outb(0xA0, 0x20);
     outb(0x20, 0x20);
+    if (irq == 0) return schedule(r);                        /* préemption à chaque tic */
+    return r;
 }

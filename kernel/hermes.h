@@ -14,7 +14,7 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.1.0"
+#define HERMES_VERSION "0.2.0"
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -24,6 +24,9 @@ static inline void io_wait(void) { outb(0x80, 0); }
 static inline void cli(void) { __asm__ volatile("cli"); }
 static inline void sti(void) { __asm__ volatile("sti"); }
 static inline void hlt(void) { __asm__ volatile("hlt"); }
+/* sections critiques : masque les interruptions et restaure l'état précédent */
+static inline u32  irq_save(void) { u32 f; __asm__ volatile("pushf; pop %0; cli" : "=r"(f) :: "memory"); return f; }
+static inline void irq_restore(u32 f) { if (f & 0x200) __asm__ volatile("sti" ::: "memory"); }
 
 /* ---- lib.c ---- */
 void  *memset(void *d, int c, size_t n);
@@ -51,6 +54,8 @@ void console_putc(char c);
 void console_write(const char *s);
 void console_clear(void);
 void console_set_color(u8 fg, u8 bg);
+void console_put_at(int x, int y, const char *s, u8 attr);
+void console_reserve_top(int n, u8 attr);
 void serial_init(void);
 void serial_putc(char c);
 int  serial_received(void);
@@ -102,6 +107,24 @@ int  ramfs_write(const char *name, const char *data, size_t len, int append);
 const char *ramfs_read(const char *name, size_t *len);
 int  ramfs_remove(const char *name);
 void ramfs_list(void);
+
+/* ---- mémoire virtuelle ---- */
+void paging_init(void);
+int  paging_enabled(void);
+
+/* ---- multitâche ---- */
+enum { T_FREE, T_READY, T_SLEEP, T_DEAD };
+struct task { int id; char name[16]; int state; u32 esp; u8 *stack; u32 wake; u32 cpu_ticks; };
+void tasking_init(void);
+int  task_create(const char *name, void (*fn)(void *), void *arg);
+struct regs *schedule(struct regs *r);
+void task_tick(void);
+void task_yield(void);
+void task_sleep_until(u32 tick);
+void task_exit(void) __attribute__((noreturn));
+int  task_kill(int id);
+int  task_current_id(void);
+int  task_list(struct task *out, int max);
 
 /* ---- shell ---- */
 void shell_run(void);

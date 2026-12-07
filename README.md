@@ -6,7 +6,7 @@ chaque octet de l'image vient de ce dépôt.
 
 ![Démarrage](docs/demarrage.png)
 
-## Ce qui fonctionne (v0.1.0)
+## Ce qui fonctionne (v0.2.0)
 
 | Composant | Fichier | Détail |
 |---|---|---|
@@ -17,14 +17,16 @@ chaque octet de l'image vient de ce dépôt.
 | Clavier | `kernel/keyboard.c` | PS/2, AZERTY (avec AltGr) et QWERTY, flèches, Ctrl |
 | Mémoire | `kernel/memory.c` | Allocateur de pages physiques (bitmap), tas `kmalloc`/`kfree` avec fusion |
 | Fichiers | `kernel/ramfs.c` | Système de fichiers en mémoire |
-| Shell | `kernel/shell.c` | 20 commandes en français, historique, édition de ligne |
+| Mémoire virtuelle | `kernel/paging.c` | Pagination x86 (pages de 4 Kio et 4 Mio), page 0 protégée : un pointeur NULL est intercepté |
+| Multitâche | `kernel/task.c` | Préemptif, tourniquet à 10 ms, sommeil, arrêt de tâche, mesure du temps CPU |
+| Shell | `kernel/shell.c` | 24 commandes en français, historique, édition de ligne, barre d'état |
 
 ## Construire et lancer
 
 Prérequis : `gcc` (avec `-m32`), `nasm`, `binutils`, `make`, `qemu-system-i386`.
 
 ```bash
-make            # produit build/hermes.img (~23 Ko)
+make            # produit build/hermes.img (~28 Ko)
 make run        # lance dans QEMU (fenêtre VGA + série dans le terminal)
 make test       # tests de bout en bout automatisés
 ```
@@ -36,7 +38,11 @@ sur une clé USB (⚠ efface la clé).
 
 `aide`, `info`, `mem`, `temps`, `heure`, `efface`, `echo`, `couleur`, `clavier fr|us`,
 `ls`, `cat`, `ecrire`, `ajouter`, `rm`, `calc`, `attendre`, `test`, `panique`,
-`redemarrer`, `eteindre`.
+`ps`, `lancer <programme>`, `tuer <pid>`, `nul`, `redemarrer`, `eteindre`.
+
+Programmes de démonstration pour `lancer` : `horloge`, `compteur`, `premiers`.
+
+![Multitâche](docs/multitache.png)
 
 ![Shell](docs/capture.png)
 

@@ -14,7 +14,7 @@ void input_push(char c) {
 static void push_str(const char *s) { while (*s) input_push(*s++); }
 
 int input_getc(void) {
-    while (head == tail) hlt();
+    while (head == tail) task_yield();
     cli();
     char c = buf[tail]; tail = (tail + 1) % BUF;
     sti();

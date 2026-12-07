@@ -4,7 +4,7 @@
 static volatile u32 ticks;
 static u32 hz;
 
-static void tick(struct regs *r) { (void)r; ticks++; }
+static void tick(struct regs *r) { (void)r; ticks++; task_tick(); }
 
 void timer_init(u32 freq) {
     hz = freq;
@@ -17,8 +17,7 @@ void timer_init(u32 freq) {
 u32 timer_ticks(void) { return ticks; }
 u32 timer_hz(void) { return hz; }
 void sleep_ms(u32 ms) {
-    u32 end = ticks + (ms * hz + 999) / 1000;
-    while ((i32)(end - ticks) > 0) hlt();
+    task_sleep_until(ticks + (ms * hz + 999) / 1000);
 }
 
 static u8 cmos(u8 reg) { outb(0x70, reg); return inb(0x71); }
