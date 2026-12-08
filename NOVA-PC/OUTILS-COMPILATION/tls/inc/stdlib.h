@@ -1,0 +1,1 @@
+/* vide : NOVA autonome */

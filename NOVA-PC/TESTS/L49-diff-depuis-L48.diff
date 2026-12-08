@@ -1,0 +1,444 @@
+--- /home/claude/nova/livraison/NOVA-PC-L48-SOURCES-20261112-1032/SOURCES/nova_kernel.c	2026-11-12 10:14:57.059139376 +0100
++++ l49/SOURCES/nova_kernel.c	2026-11-12 11:32:39.148501400 +0100
+@@ -315,6 +315,7 @@
+ #endif
+ static void nova_r7_trace(const char *,uint32_t,uint32_t,uint32_t);
+ static void nova_r7_network_draw(const NOVA_FRAMEBUFFER *f,int display_mode);
++static void nova_l49_network_draw(const NOVA_FRAMEBUFFER *f); /* L49 */
+ static int nova_r7_reader_command(int app,int action);
+ static int nova_r7_reader_mouse(const NOVA_FRAMEBUFFER *f,int app,int x,int y);
+ static int nova_r7_reader_key(int app,int action,char input,int backspace,int escape);
+@@ -773,7 +774,10 @@
+        FLOW_ACTION_TOUR=15, FLOW_ACTION_NEXT=16, FLOW_ACTION_RESUME=17,
+        FLOW_ACTION_LIBRARY=18, FLOW_ACTION_LIBRARY_FILES=19,
+        FLOW_ACTION_LIBRARY_DOCS=20, FLOW_ACTION_LIBRARY_PHOTOS=21 };
+-static int flow_mode=FLOW_HOME,flow_selected=0,flow_goal=0,flow_detail_selected=0,flow_last_goal=-1;
++#ifndef NOVA_TEST_OUVRIR_MES_FICHIERS /* L49 : essai QEMU seulement (capture de l'ecran) */
++#define NOVA_TEST_OUVRIR_MES_FICHIERS 0
++#endif
++static int flow_mode=NOVA_TEST_OUVRIR_MES_FICHIERS?FLOW_LIBRARY:FLOW_HOME,flow_selected=0,flow_goal=0,flow_detail_selected=0,flow_last_goal=-1;
+ static int flow_tour_index=0;
+ static int flow_home_focus=-1,flow_home_hover=-1;
+ static NOVA_UI_RECT flow_library_entry(void){return (NOVA_UI_RECT){425,274,190,62};}
+@@ -1421,6 +1425,7 @@
+     nova_nf_draw_over(f,best,x,Y,budget+budget/4+8,(const uint8_t *)s,n,color);
+     return 1;
+ }
++static int nova_l49_audio_is(const NOVA_UPDATE_R81_DEVICE *d); /* L49 */
+ #include "nova_update_ui_r81.h"
+ #endif
+ static int starts_with(const char *s,const char *p){int i=0;while(p[i]){if(s[i]!=p[i])return 0;i++;}return 1;}
+@@ -1742,7 +1747,9 @@
+     }else if(app==APP_ACCESS){
+         nova_settings_draw(f,display_mode,1);
+     }else if(app==APP_NETWORK){
+-        network_draw(f,display_mode);nova_window_contrast(f,app);cursor(f,m);return;
++        network_draw(f,display_mode);nova_window_contrast(f,app);
++        if(nova_is_autonomous)nova_l49_network_draw(f); /* L49 : ecran clair, etat reel */
++        cursor(f,m);return;
+     }else if(app==APP_WEB){
+         web_draw(f,display_mode);nova_window_contrast(f,app);cursor(f,m);return;
+     }else if(app==APP_PHOTOS){
+@@ -3384,6 +3391,114 @@
+     nova_nf_text(f,x+14,y+9,w-28,"Mes fichiers",17,1,0xffffff,0x0e2140);
+     nova_nf_text(f,x+14,y+36,w-28,"Fichiers, documents, photos",12,0,0x9fdcff,0x0e2140);
+ }
++/* ---- L49 : icones cosmiques de << Mes fichiers >> (demande de Michel, 12/11) ----
++ * Ne pas ressembler a Windows : pas de dossier jaune. Fichiers = cartes de verre
++ * empilees + petite planete ; Documents = feuille legere avec quelques lignes ;
++ * Photos = une vraie petite photo (extrait du fond cosmique approuve), facon
++ * tirage, posee sur une seconde photo. Dessin lisse (bords adoucis). */
++static uint32_t nova_l49_mix(uint32_t a,uint32_t b,float t){
++    uint32_t v=0;for(int sh=0;sh<24;sh+=8){float x=(float)((a>>sh)&255u),y=(float)((b>>sh)&255u);v|=((uint32_t)(x+(y-x)*t+0.5f)&255u)<<sh;}return v;
++}
++static void nova_l49_blend(const NOVA_FRAMEBUFFER *fb,int x,int y,uint32_t rgb,float a){
++    if(a<=0.0f||x<0||y<0||x>=(int)fb->width||y>=(int)fb->height)return;
++    if(a>1.0f)a=1.0f;
++    unsigned al=(unsigned)(a*255.0f+0.5f);uint32_t c=px(fb,rgb);
++    volatile uint32_t *q=&((volatile uint32_t *)(uintptr_t)fb->address)[(uint64_t)y*fb->stride+(uint32_t)x];
++    uint32_t o=*q,v=0;for(int sh=0;sh<24;sh+=8){uint32_t ob=(o>>sh)&255u,nb=(c>>sh)&255u;v|=((ob*(255u-al)+nb*al)/255u)<<sh;}*q=v;
++}
++static float nova_l49_rrect_d(float x,float y,float cx,float cy,float hw,float hh,float r){
++    float dx=x-cx,dy=y-cy;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
++    float qx=dx-(hw-r),qy=dy-(hh-r);
++    if(qx>0&&qy>0)return nova_l42_sqrt(qx*qx+qy*qy)-r;
++    return (qx>qy?qx:qy)-r;
++}
++/* Rectangle arrondi : degrade vertical (haut -> bas), transparence, lisere clair. */
++static void nova_l49_rrect(const NOVA_FRAMEBUFFER *fb,float x,float y,float w,float h,float r,uint32_t top,uint32_t bottom,float alpha,uint32_t edge,float edge_alpha){
++    float hw=w*0.5f,hh=h*0.5f,cx=x+hw,cy=y+hh;
++    for(int yy=(int)y-1;yy<=(int)(y+h)+1;yy++)for(int xx=(int)x-1;xx<=(int)(x+w)+1;xx++){
++        float d=nova_l49_rrect_d((float)xx+0.5f,(float)yy+0.5f,cx,cy,hw,hh,r);
++        float cov=0.5f-d;if(cov<=0.0f)continue;if(cov>1.0f)cov=1.0f;
++        float t=((float)yy+0.5f-y)/h;if(t<0)t=0;if(t>1)t=1;
++        nova_l49_blend(fb,xx,yy,nova_l49_mix(top,bottom,t),cov*alpha);
++        if(edge_alpha>0.0f){float in=-d;float e=in<0.0f?cov:(in<1.0f?1.0f:(in<2.0f?2.0f-in:0.0f));
++            if(e>0.0f)nova_l49_blend(fb,xx,yy,edge,e*edge_alpha);}
++    }
++}
++/* Halo rond (lumiere douce) et disque plein lisse. */
++static void nova_l49_glow(const NOVA_FRAMEBUFFER *fb,float cx,float cy,float r,uint32_t c,float alpha){
++    for(int yy=(int)(cy-r)-1;yy<=(int)(cy+r)+1;yy++)for(int xx=(int)(cx-r)-1;xx<=(int)(cx+r)+1;xx++){
++        float dx=(float)xx+0.5f-cx,dy=(float)yy+0.5f-cy,d=nova_l42_sqrt(dx*dx+dy*dy)/r;
++        if(d<1.0f)nova_l49_blend(fb,xx,yy,c,(1.0f-d)*(1.0f-d)*alpha);}
++}
++static void nova_l49_disk(const NOVA_FRAMEBUFFER *fb,float cx,float cy,float r,uint32_t c1,uint32_t c2,float alpha){
++    for(int yy=(int)(cy-r)-1;yy<=(int)(cy+r)+1;yy++)for(int xx=(int)(cx-r)-1;xx<=(int)(cx+r)+1;xx++){
++        float dx=(float)xx+0.5f-cx,dy=(float)yy+0.5f-cy,d=nova_l42_sqrt(dx*dx+dy*dy);
++        float cov=r+0.5f-d;if(cov<=0.0f)continue;if(cov>1.0f)cov=1.0f;
++        float t=(dx+dy)/(2.0f*r)+0.5f;if(t<0)t=0;if(t>1)t=1;
++        nova_l49_blend(fb,xx,yy,nova_l49_mix(c1,c2,t),cov*alpha);}
++}
++/* Anneau elliptique fin (orbite), incline par le rapport b/a. */
++static void nova_l49_ring(const NOVA_FRAMEBUFFER *fb,float cx,float cy,float a,float b,float thick,uint32_t c,float alpha,int front){
++    for(int yy=front?(int)cy:(int)(cy-b)-2;yy<=(int)(cy+b)+2;yy++)for(int xx=(int)(cx-a)-2;xx<=(int)(cx+a)+2;xx++){
++        float u=((float)xx+0.5f-cx)/a,v=((float)yy+0.5f-cy)/b,k=nova_l42_sqrt(u*u+v*v);
++        float d=(k-1.0f)*b;if(d<0)d=-d;float cov=thick*0.5f+0.5f-d;if(cov<=0.0f)continue;if(cov>1.0f)cov=1.0f;
++        nova_l49_blend(fb,xx,yy,c,cov*alpha);}
++}
++/* Petite etoile a quatre branches, comme celles du fond cosmique. */
++static void nova_l49_star(const NOVA_FRAMEBUFFER *fb,float cx,float cy,float len,uint32_t c,float alpha){
++    nova_l49_glow(fb,cx,cy,len*0.7f,c,alpha*0.6f);
++    for(int yy=(int)(cy-len)-1;yy<=(int)(cy+len)+1;yy++)for(int xx=(int)(cx-len)-1;xx<=(int)(cx+len)+1;xx++){
++        float dx=(float)xx+0.5f-cx,dy=(float)yy+0.5f-cy;if(dx<0)dx=-dx;if(dy<0)dy=-dy;
++        float ax=1.0f-dx/len,ay=1.0f-dy/len,bx=1.0f-dx/0.9f,by=1.0f-dy/0.9f;if(ax<0)ax=0;if(ay<0)ay=0;if(bx<0)bx=0;if(by<0)by=0;float h=ax*by,v=ay*bx,a=h>v?h:v;
++        if(a>0.0f)nova_l49_blend(fb,xx,yy,c,a*alpha);}
++}
++/* Une vraie petite photo : extrait du fond cosmique approuve (planete, aurore,
++ * montagnes, lac), reduit par moyenne de blocs, coins arrondis. */
++#define NOVA_L49_PHOTO_X0 405
++#define NOVA_L49_PHOTO_Y0 128
++#define NOVA_L49_PHOTO_SW 272
++static void nova_l49_photo(const NOVA_FRAMEBUFFER *fb,int x,int y,int w,int h,float r){
++    float sw=(float)NOVA_L49_PHOTO_SW,sh=sw*(float)h/(float)w;
++    for(int j=0;j<h;j++)for(int i=0;i<w;i++){
++        int sx0=NOVA_L49_PHOTO_X0+(int)((float)i*sw/(float)w),sx1=NOVA_L49_PHOTO_X0+(int)((float)(i+1)*sw/(float)w);
++        int sy0=NOVA_L49_PHOTO_Y0+(int)((float)j*sh/(float)h),sy1=NOVA_L49_PHOTO_Y0+(int)((float)(j+1)*sh/(float)h);
++        if(sx1<=sx0)sx1=sx0+1;if(sy1<=sy0)sy1=sy0+1;
++        uint32_t sr=0,sg=0,sb=0,n=0;
++        for(int sy=sy0;sy<sy1&&sy<NOVA_APPROVED_H;sy++)for(int sx=sx0;sx<sx1&&sx<NOVA_APPROVED_W;sx++){
++            uint32_t c=nova_approved_palette[nova_approved_pixels[sy*NOVA_APPROVED_W+sx]];sr+=(c>>16)&255u;sg+=(c>>8)&255u;sb+=c&255u;n++;}
++        if(!n)continue;
++        float d=nova_l49_rrect_d((float)i+0.5f,(float)j+0.5f,(float)w*0.5f,(float)h*0.5f,(float)w*0.5f,(float)h*0.5f,r);
++        float cov=0.5f-d;if(cov<=0.0f)continue;
++        nova_l49_blend(fb,x+i,y+j,((sr/n)<<16)|((sg/n)<<8)|(sb/n),cov);}
++}
++/* Les trois icones, dans une case de 80 x 64 pixels. */
++static void nova_l49_library_icon(const NOVA_FRAMEBUFFER *f,int x,int y,int kind){
++    float X=(float)x,Y=(float)y;
++    if(kind==0){ /* Fichiers : trois cartes de verre empilees + planete a anneau */
++        nova_l49_glow(f,X+40.0f,Y+34.0f,40.0f,0x3f7dff,0.30f);
++        nova_l49_rrect(f,X+26.0f,Y+2.0f,44.0f,50.0f,8.0f,0x7a5cf0,0x3d2a96,0.55f,0xc8b8ff,0.55f);
++        nova_l49_rrect(f,X+18.0f,Y+8.0f,44.0f,50.0f,8.0f,0x3d7fe6,0x1e3f94,0.70f,0x9fd6ff,0.65f);
++        nova_l49_rrect(f,X+10.0f,Y+14.0f,44.0f,50.0f,8.0f,0x5fd6ff,0x2b6fd0,0.88f,0xe6f8ff,0.90f);
++        nova_l49_ring(f,X+32.0f,Y+40.0f,15.0f,5.0f,1.6f,0xe9f7ff,0.85f,0); /* anneau derriere */
++        nova_l49_disk(f,X+32.0f,Y+40.0f,8.0f,0xffffff,0x8a7dff,0.95f);
++        nova_l49_ring(f,X+32.0f,Y+40.0f,15.0f,5.0f,1.6f,0xe9f7ff,0.85f,1); /* moitie devant la planete */
++        nova_l49_star(f,X+72.0f,Y+6.0f,6.0f,0xdff6ff,0.95f);
++    }else if(kind==1){ /* Documents : feuille legere, coin plie, quelques lignes d'ecriture */
++        nova_l49_glow(f,X+40.0f,Y+32.0f,38.0f,0x6fd0ff,0.25f);
++        nova_l49_rrect(f,X+20.0f,Y+2.0f,42.0f,60.0f,7.0f,0xf4fbff,0xc4defc,0.86f,0xffffff,0.85f);
++        for(int k=0;k<12;k++)for(int i=0;i<=k;i++)nova_l49_blend(f,x+62-12+i,y+2+k,0x8fbef0,0.85f); /* coin plie */
++        nova_l49_rrect(f,X+27.0f,Y+12.0f,20.0f,3.6f,1.8f,0x7b5cff,0x7b5cff,0.90f,0,0.0f);
++        static const float len[4]={28.0f,24.0f,28.0f,17.0f};
++        for(int k=0;k<4;k++)nova_l49_rrect(f,X+27.0f,Y+22.0f+(float)k*8.0f,len[k],2.6f,1.3f,0x3d7fd6,0x3d7fd6,0.80f,0,0.0f);
++        nova_l49_star(f,X+12.0f,Y+12.0f,6.0f,0xdff6ff,0.95f);
++    }else{ /* Photos : un vrai petit tirage pose sur un second */
++        nova_l49_glow(f,X+40.0f,Y+32.0f,40.0f,0x8a6cff,0.25f);
++        nova_l49_rrect(f,X+3.0f,Y+2.0f,62.0f,48.0f,6.0f,0x6c58d8,0x2e2a7a,0.60f,0xc8b8ff,0.60f);
++        nova_l49_rrect(f,X+13.0f,Y+12.0f,64.0f,52.0f,5.0f,0xf6fbff,0xdde9fb,0.97f,0xffffff,0.6f);
++        nova_l49_photo(f,x+16,y+15,58,38,3.0f);
++        nova_l49_star(f,X+70.0f,Y+18.0f,4.0f,0xffffff,0.9f);
++    }
++}
+ /* L'ecran ouvert par cette entree : trois cartes + retour. Memes zones cliquables qu'avant. */
+ static void nova_l47_library_draw(const NOVA_FRAMEBUFFER *f,int selected,int display_mode){
+     static const char *const labels[3]={"Fichiers","Documents","Photos"};
+@@ -3397,7 +3512,7 @@
+         NOVA_UI_RECT r=flow_library_card(i);
+         nova_l47_glass(f,r.x,r.y,r.w-6,r.h,16,NOVA_L47_CARD,selected==i?200u:150u,NOVA_L47_EDGE,selected==i?235u:110u);
+         if(selected==i)nova_l42_soft_outline(f,r.x,r.y,r.w-6,r.h,16,2.0f,0xd8f6ff,150u);
+-        icon_mark(f,r.x+(r.w-6-58)/2,r.y+18,apps[i],0x9fe8ff);
++        (void)apps;nova_l49_library_icon(f,r.x+(r.w-6-80)/2,r.y+14,i); /* L49 : icones cosmiques */
+         nova_nf_center(f,r.x,r.y+88,r.w-6,26,labels[i],name,1,0xffffff,0x12305a);
+         nova_nf_center(f,r.x,r.y+114,r.w-6,20,hints[i],12,0,0x9fdcff,0x12305a);
+     }
+@@ -3639,6 +3754,7 @@
+     if(nova_is_autonomous&&(app==APP_DOCUMENTS||app==APP_PHOTOS)){if(nova_r7_reader_mouse(f,app,x,y))return nova_app_close_from(origin);return app;}
+     if(nova_is_autonomous&&app==APP_NETWORK){
+         if(close_at(f,x,y))return nova_app_close_from(origin);
++        return app; /* L49 : ecran d'etat reel ; l'ancien pont Wi-Fi Windows (simulateur) n'est plus affiche */
+         if(nova_wifi_form_l14.phase!=NOVA_WIFI_FORM_LIST){
+             int cmd=nova_l14_form_button(f,x,y);
+             if(cmd==2){nova_wifi_form_reset(&nova_wifi_form_l14);return app;}
+@@ -3749,7 +3865,7 @@
+             return app;
+         }
+         if(escape||backspace||input=='q'||input=='Q')return nova_app_close_from(origin);
+-        if(input=='r'||input=='R'){nova_wifi_host_request();return app;}
++        if(input=='r'||input=='R')return app; /* L49 : plus de pont Wi-Fi Windows */
+         if(nova_wifi_host.state==NOVA_HOST_WIFI_FOUND){
+             if(action==1||action==2||action==5){
+                 int result=action==5 ?
+@@ -3918,7 +4034,7 @@
+ static void nova_l22_draw(const NOVA_FRAMEBUFFER *f){
+     fill(f,0,0,(int)f->width,(int)f->height,0x061433);
+     fill(f,0,0,(int)f->width,44,0x123a7a);
+-    text(f,24,12,"MJOS NOVA PC - DIAGNOSTIC MATERIEL L48",2,0xffffff);
++    text(f,24,12,"MJOS NOVA PC - DIAGNOSTIC MATERIEL L49",2,0xffffff);
+     int y=56;char l[96];int p;
+     nova_l22_line(f,&y,"PHOTOGRAPHIE CET ECRAN ET ENVOIE LA PHOTO",0xffd36b);
+     p=0;l[0]=0;nova_l22_cat(l,&p,"RESEAU 8086:");nova_l22_hex(l,&p,nova_r7_ethernet.model,4);
+@@ -4070,7 +4186,13 @@
+ }
+ static void nova_l35_wifi_screen(const NOVA_FRAMEBUFFER *f,NOVA_XHCI_PLATFORM *platform){
+     nova_l35_fb=f;
+-#ifdef NOVA_L35_FAKE /* uniquement pour verifier la mise en page dans le simulateur */
++#if defined(NOVA_L35_FAKE) && NOVA_L35_FAKE==2 /* L49 : etat du portable au 12/11 (mise en page seulement) */
++    (void)platform;(void)nova_iwm_scan_run;
++    {static const char *st[7]={"Puce Intel Wireless 7260 trouvee","Microprogramme Intel 7260 (version 17) pret","Puce allumee","Microprogramme d'initialisation demarre",
++      "Memoire de la carte lue : 2,4 GHz et 5 GHz","Radio calibree","Microprogramme principal demarre"};
++     for(int i=0;i<7;i++)nw_log(&nova_iwm,st[i],0,-1);nw_log(&nova_iwm,"Échec : configuration du microprogramme principal",0,1);
++     nova_iwm.found=1;nova_iwm.failed=1;nova_iwm.step=7;nova_iwm.nnet=0;}
++#elif defined(NOVA_L35_FAKE) /* uniquement pour verifier la mise en page dans le simulateur */
+     (void)platform;(void)nova_iwm_scan_run;
+     {static const char *st[8]={"Puce Intel Wireless 7260 trouvee","Microprogramme Intel 7260 (version 17) pret","Puce allumee","Microprogramme d'initialisation demarre",
+       "Memoire de la carte lue : 2,4 GHz et 5 GHz","Radio calibree","Microprogramme principal demarre","Radio prete : ecoute des reseaux (environ 5 secondes)..."};
+@@ -4089,6 +4211,90 @@
+         uint8_t st=in8(0x64);if((st&1u)&&!(st&0x20u)){uint8_t k=in8(0x60);if(!(k&0x80u)&&now-t0>2000u)break;}else if(st&1u)(void)in8(0x60);}
+ }
+ 
++/* ---- L49 : ecran << Reseau et Wi-Fi >> sur un vrai PC (demande de Michel, 12/11) ----
++ * Meme style clair que le Gestionnaire de peripheriques. Montre l'etat REEL :
++ * carte par cable (nom, cable, adresse) et puce Wi-Fi (etape atteinte par le
++ * pilote natif). La liste des reseaux Wi-Fi ne montre QUE des reseaux vraiment
++ * entendus par la puce : tant que le pilote n'arrive pas a la recherche, elle
++ * reste vide et le dit. Aucun faux reseau. Rien n'est modifie sur le PC. */
++static void nova_l49_ip_text(char *out,int cap,uint32_t a){
++    int p=0;out[0]=0;for(int k=3;k>=0;k--){if(p+5>=cap)break;append_uint(out,&p,(a>>(8*k))&255u);if(k)out[p++]='.';}out[p]=0;
++}
++static void nova_l49_bars(const NOVA_FRAMEBUFFER *f,int x,int y,int bars,uint32_t bg){
++    for(int b=0;b<4;b++)nova_aa_round(f,x+b*7,y+12-b*4,5,6+b*4,2,b<bars?DM_BLUE:0xdadce0,bg);
++}
++static void nova_l49_network_draw(const NOVA_FRAMEBUFFER *f){
++    int x,y,w,h;window_rect(f,&x,&y,&w,&h);
++    fill(f,x+3,y+46,w-6,h-49,DM_BG);
++    nova_nf_text(f,x+24,y+56,w-48,"Réseau et Wi-Fi",21,1,DM_TEXT,DM_BG);
++    nova_nf_text(f,x+24,y+84,w-48,"Connexion par câble et sans fil. Rien n'est modifié sur le PC.",14,0,DM_GREY,DM_BG);
++    /* 1. Carte par cable */
++    NOVA_UI_RECT c1={x+24,y+104,w-48,64};
++    nova_aa_frame(f,c1.x,c1.y,c1.w,c1.h,14,1,DM_ROWLINE,DM_CARD,DM_BG);
++    nova_l32_icon(f,c1.x+34,c1.y+c1.h/2,'R',0x1a73e8,DM_CARD);
++    char name[96];const char *raw=nova_r7_ethernet.running?nova_l12_pci_name(0x8086u,nova_r7_ethernet.model):0;
++    if(raw)nova_l32_nice_name(raw,name,sizeof(name));else copy_text(name,sizeof(name),"Réseau par câble (Ethernet)");
++    nova_nf_text(f,c1.x+64,c1.y+10,c1.w-260,name,16,1,DM_TEXT,DM_CARD);
++    char line[128];NOVA_L32_PILL p1;
++    if(!nova_r7_ethernet.running||nova_r7_ethernet.status){
++        copy_text(line,sizeof(line),"Aucune carte réseau compatible démarrée sur ce PC.");p1.text="Pas de pilote";p1.fg=DM_GREY;p1.bg=0xf1f3f4;
++    }else if(!nova_r7_ethernet.link){
++        copy_text(line,sizeof(line),"Pilote NOVA actif. Aucun câble réseau branché.");p1.text="Câble débranché";p1.fg=0xb06000;p1.bg=0xfef7e0;
++    }else if(nova_r8_netdiag_state()==NOVA_R8_DHCP_BOUND){
++        int q=0;copy_text(line,sizeof(line),"Câble branché. Adresse reçue : ");while(line[q])q++;
++        nova_l49_ip_text(line+q,(int)sizeof(line)-q,nova_r8_netdiag_config()->address);p1.text="Connecté";p1.fg=0x137333;p1.bg=0xe6f4ea;
++    }else{
++        copy_text(line,sizeof(line),"Câble branché. Adresse en cours de demande.");p1.text="Câble branché";p1.fg=0x137333;p1.bg=0xe6f4ea;
++    }
++    nova_nf_text(f,c1.x+64,c1.y+36,c1.w-260,line,13,0,DM_GREY,DM_CARD);
++    nova_l32_pill(f,c1.x+c1.w-16,c1.y+(c1.h-26)/2,p1,DM_CARD);
++    /* 2. Puce Wi-Fi (pilote natif) */
++    NOVA_UI_RECT c2={x+24,y+176,w-48,84};
++    nova_aa_frame(f,c2.x,c2.y,c2.w,c2.h,14,1,DM_ROWLINE,DM_CARD,DM_BG);
++    nova_l32_icon(f,c2.x+34,c2.y+c2.h/2,'W',0x8430ce,DM_CARD);
++    NOVA_L32_PILL p2;const char *l2,*l3;char step[96];step[0]=0;
++    if(!nova_iwm.found){
++        nova_nf_text(f,c2.x+64,c2.y+10,c2.w-260,"Wi-Fi",16,1,DM_TEXT,DM_CARD);
++        l2="NOVA n'a pas trouvé de puce Wi-Fi qu'il sait piloter sur ce PC.";l3="Pilote natif disponible pour : Intel Wireless-AC 7260.";
++        p2.text="Aucune puce";p2.fg=DM_GREY;p2.bg=0xf1f3f4;
++    }else{
++        nova_nf_text(f,c2.x+64,c2.y+10,c2.w-260,"Wi-Fi Intel Wireless-AC 7260",16,1,DM_TEXT,DM_CARD);
++        l2=nova_iwm.nlog>0?nova_iwm.log[nova_iwm.nlog-1]:"Pilote natif pas encore lancé.";
++        int q=0;copy_text(step,sizeof(step),"Étapes du pilote réussies : ");while(step[q])q++;
++        unsigned ok=(unsigned)(nova_iwm.nlog>0?nova_iwm.nlog-(nova_iwm.failed?1:0):0);append_uint(step,&q,ok);
++        copy_text(step+q,(int)sizeof(step)-q," sur 9. Le pilote avance à chaque version.");l3=step;
++        if((nova_iwm.scan_done||nova_iwm.nnet>0)&&!nova_iwm.failed){p2.text="Recherche OK";p2.fg=0x137333;p2.bg=0xe6f4ea;}
++        else{p2.text="En construction";p2.fg=0xb06000;p2.bg=0xfef7e0;}
++    }
++    nova_nf_text(f,c2.x+64,c2.y+36,c2.w-200,l2,13,1,nova_iwm.failed?0xb3261e:DM_GREY,DM_CARD);
++    nova_nf_text(f,c2.x+64,c2.y+58,c2.w-200,l3,13,0,DM_GREY,DM_CARD);
++    nova_l32_pill(f,c2.x+c2.w-16,c2.y+(c2.h-26)/2,p2,DM_CARD);
++    /* 3. Reseaux Wi-Fi a proximite : uniquement ceux reellement entendus */
++    int ly=y+268;int bx,by,bw,bh;return_button_rect(f,&bx,&by,&bw,&bh);(void)bx;(void)bw;(void)bh;
++    {char t[64];int q=0;copy_text(t,sizeof(t),"Réseaux Wi-Fi à proximité");if(nova_iwm.nnet>0){while(t[q])q++;t[q++]=' ';t[q++]='(';append_uint(t,&q,(uint32_t)nova_iwm.nnet);t[q++]=')';t[q]=0;}
++     nova_nf_text(f,x+24,ly,w-48,t,16,1,DM_TEXT,DM_BG);}
++    ly+=26;int rows=(by-8-ly)/40;if(rows<1)rows=1;
++    if(nova_iwm.nnet<=0){
++        NOVA_UI_RECT r={x+24,ly,w-48,36};nova_aa_frame(f,r.x,r.y,r.w,r.h,12,1,DM_ROWLINE,DM_CARD,DM_BG);
++        nova_l49_bars(f,r.x+16,r.y+10,0,DM_CARD);
++        nova_nf_text(f,r.x+60,r.y+9,r.w-80,nova_iwm.found?"Aucun réseau pour l'instant : le pilote Wi-Fi n'arrive pas encore jusqu'à la recherche.":
++            "Aucun réseau : pas de puce Wi-Fi pilotée par NOVA sur ce PC.",13,0,DM_GREY,DM_CARD);
++    }else{
++        int shown=nova_iwm.nnet<rows?nova_iwm.nnet:rows;
++        for(int i=0;i<shown;i++){NW_NET *nt=&nova_iwm.net[i];NOVA_UI_RECT r={x+24,ly+i*40,w-48,36};
++            nova_aa_frame(f,r.x,r.y,r.w,r.h,12,1,DM_ROWLINE,DM_CARD,DM_BG);
++            nova_l49_bars(f,r.x+16,r.y+10,nt->rssi>-55?4:nt->rssi>-67?3:nt->rssi>-78?2:1,DM_CARD);
++            nova_nf_text(f,r.x+60,r.y+8,r.w-330,nt->hidden?"(réseau masqué)":nt->ssid,15,1,DM_TEXT,DM_CARD);
++            char info[40];int q=0;copy_text(info,sizeof(info),nt->chan>14?"5 GHz, canal ":"2,4 GHz, canal ");while(info[q])q++;append_uint(info,&q,(uint32_t)nt->chan);info[q]=0;
++            nova_nf_text(f,r.x+r.w-270,r.y+10,140,info,12,0,DM_GREY,DM_CARD);
++            NOVA_L32_PILL s;s.text=nt->secure?"Sécurisé":"Ouvert";s.fg=nt->secure?0x137333:0xb06000;s.bg=nt->secure?0xe6f4ea:0xfef7e0;
++            nova_l32_pill(f,r.x+r.w-14,r.y+5,s,DM_CARD);}
++        if(nova_iwm.nnet>shown){char t[48];int q=0;copy_text(t,sizeof(t),"+ ");q=2;append_uint(t,&q,(uint32_t)(nova_iwm.nnet-shown));copy_text(t+q,(int)sizeof(t)-q," autres réseaux");
++            nova_nf_text(f,x+28,ly+shown*40,w-56,t,12,0,DM_GREY,DM_BG);}
++    }
++    nova_l32_chrome(f,"Réseau et Wi-Fi","Retour au bureau");
++}
++
+ /* ---- L42 : contenu du rapport ecrit sur la cle ---- */
+ static const NOVA_FRAMEBUFFER *nova_rap_fb;
+ static void nova_rap_cpuid(uint32_t leaf,uint32_t r[4]){__asm__ __volatile__("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2]),"=d"(r[3]):"a"(leaf),"c"(0u));}
+@@ -4096,7 +4302,7 @@
+     NOVA_XHCI *u=&nova_usb_controller;
+     nova_rap_begin();
+     nova_rap_line("MJOS NOVA PC - RAPPORT DE DIAGNOSTIC (ecrit par NOVA sur la cle)");
+-    nova_rap_line("Version : L48   |   Fichier : EFI\\NOVA\\RAPPORT.TXT   |   A envoyer tel quel.");
++    nova_rap_line("Version : L49   |   Fichier : EFI\\NOVA\\RAPPORT.TXT   |   A envoyer tel quel.");
+     {NOVA_EFI_TIME t;if(nova_wall.valid&&nova_wall_read(&nova_wall,nova_read_tsc(),nova_clock_ticks_per_ms,&t)){
+         nova_rap_put("Date du PC : ");nova_rap_dec(t.Day);nova_rap_put("/");nova_rap_dec(t.Month);nova_rap_put("/");nova_rap_dec(t.Year);
+         nova_rap_put("  ");nova_rap_dec(t.Hour);nova_rap_put(" h ");nova_rap_dec(t.Minute);nova_rap_nl();}
+@@ -4176,6 +4382,7 @@
+     nova_rap_build();
+     int r=nova_rap_save(&nova_usb_controller);
+     nova_usb_ui_trace("RAPPORT",(uint32_t)r,nova_rap.detail,nova_rap.written);
++    nova_usb_ui_trace("RAPPORT_SYNC",(uint32_t)(nova_rap_sync_status+1),0,0); /* L49 : 1 = cle OK, 2 = refusee, 0 = pas tentee */
+     return r;
+ }
+ static void nova_rap_wait_ms(uint32_t ms){uint64_t t0=nova_usb_now_ms(0);for(;;){uint64_t n=nova_usb_now_ms(0);if(n<t0||n-t0>=ms)break;}}
+@@ -4199,7 +4406,7 @@
+     uint32_t pos=0;
+     for(uint32_t pg=0;pg<pages;pg++){
+         fill(f,0,0,W,H,bg);fill(f,0,0,W,38,0x1a73e8);
+-        {char t[96];int p=0;const char *a="Rapport NOVA L48  -  page ";while(*a)t[p++]=*a++;append_uint(t,&p,pg+1u);t[p++]=' ';t[p++]='/';t[p++]=' ';append_uint(t,&p,pages);t[p]=0;
++        {char t[96];int p=0;const char *a="Rapport NOVA L49  -  page ";while(*a)t[p++]=*a++;append_uint(t,&p,pg+1u);t[p++]=' ';t[p++]='/';t[p++]=' ';append_uint(t,&p,pages);t[p]=0;
+          nova_nf_text(f,14,9,W-28,t,17,1,0xffffff,0x1a73e8);}
+         for(int l=0;l<per&&pos<nova_rap_len;l++){
+             char line[200];int n=0;
+@@ -4227,7 +4434,7 @@
+     uint32_t c=r==NOVA_RAP_OK?0x0f5a2a:0x8a1c14;fill(f,0,H/2+30,W,90,c);
+     nova_nf_center(f,0,H/2+36,W,36,r==NOVA_RAP_OK?"Rapport enregistré sur la clé":"Rapport NON enregistré",20,1,0xffffff,c);
+     nova_nf_center(f,0,H/2+76,W,30,r==NOVA_RAP_OK?"EFI \\ NOVA \\ RAPPORT.TXT":nova_rap_status_text(r),14,1,0xffffff,c);
+-    if(r==NOVA_RAP_OK)nova_rap_wait_ms(2500u);
++    if(r==NOVA_RAP_OK)nova_rap_wait_ms(4000u); /* L49 : laisser a la cle le temps d enregistrer avant la coupure */
+     else{nova_rap_wait_ms(4000u);nova_rap_view(f);} /* L44 : a defaut de fichier, le rapport s'affiche avant de couper */
+ }
+ /* Ecran apres la fiche : dit clairement si le rapport est sur la cle. */
+@@ -4325,6 +4532,11 @@
+     }
+     return nova_update_r81_assess(d,&target,count?&runtime:0,count);
+ }
++/* L49 : ce composant est-il la puce son que le pilote NOVA fait fonctionner ? */
++static int nova_l49_audio_is(const NOVA_UPDATE_R81_DEVICE *d){
++    return d&&nova_l19_audio.running&&nova_l19_audio.status==NOVA_HDA_OK&&
++           nova_l19_audio.bus==d->bus&&nova_l19_audio.dev==d->device&&nova_l19_audio.fn==d->function;
++}
+ /* L07: an explicit read-only user test of one selected PCI device.
+  * Drivers continue their normal boot path; never reset E1000 or USB. */
+ static void nova_l07_check_selected(void){
+@@ -4336,6 +4548,18 @@
+     void *ctx=nova_r81_update_ui.context;
+     NOVA_L07_CHECK outcome=NOVA_L07_NO_SUPPORTED_DRIVER;
+     uint32_t id=UINT32_MAX,cls=UINT32_MAX;
++    /* L49 : << Verifier >> adapte au composant. Avant, tous recevaient le
++     * message reseau (<< pas de pilote reseau >> pour l'affichage, le son...).
++     * Son actif : le bouton devient << Tester le son >> et joue le carillon. */
++    NOVA_UPDATE_R81_CATEGORY l49_cat=nova_update_r81_classify(d);
++    if(l49_cat!=NOVA_UPDATE_R81_NETWORK){
++        int code=8;
++        if(l49_cat==NOVA_UPDATE_R81_AUDIO&&nova_l49_audio_is(d))code=nova_hda_l19_chime(&nova_l19_audio)?5:6;
++        nova_r81_update_ui.check_done=1;nova_r81_update_ui.check_index=(int)index;
++        nova_r81_update_ui.check_code=code;nova_r81_update_ui.check_link=0;
++        nova_usb_ui_trace("VERIFIER",(uint32_t)l49_cat,(uint32_t)code,nova_l19_audio.played_ms);
++        return;
++    }
+     if(read32 && (d->metadata&NOVA_UPDATE_R81_META_CLASS)){
+         id=read32(ctx,d->bus,d->device,d->function,0u);
+         cls=read32(ctx,d->bus,d->device,d->function,8u);
+--- /home/claude/nova/livraison/NOVA-PC-L48-SOURCES-20261112-1032/SOURCES/nova_devices_l32.h	2026-11-11 22:13:27.000000000 +0100
++++ l49/SOURCES/nova_devices_l32.h	2026-11-12 11:20:07.437528037 +0100
+@@ -221,7 +221,11 @@
+     nova_nf_text(f,card.x+24,ty,140,"À quoi il sert",13,1,DM_GREY,DM_CARD);
+     nova_nf_text(f,card.x+180,ty,card.w-200,nova_l32_role(c),15,0,DM_TEXT,DM_CARD);ty+=30;
+     nova_nf_text(f,card.x+24,ty,140,"Pilote NOVA",13,1,DM_GREY,DM_CARD);
+-    nova_nf_text(f,card.x+180,ty,card.w-200,nova_l32_driver_sentence(a,c),15,0,DM_TEXT,DM_CARD);ty+=30;
++    {const char *sentence=nova_l32_driver_sentence(a,c);
++     /* L49 : la puce son qui ne sert pas (souvent le son par HDMI) ne doit pas faire croire que le son ne marche pas. */
++     if(c==NOVA_UPDATE_R81_AUDIO&&a.state!=NOVA_UPDATE_R81_ACTIVE&&nova_l19_audio.running&&nova_l19_audio.status==NOVA_HDA_OK)
++         sentence="Le son du PC passe par l'autre composant « Son », qui fonctionne.";
++     nova_nf_text(f,card.x+180,ty,card.w-200,sentence,15,0,DM_TEXT,DM_CARD);ty+=30;}
+     char line[128];nova_r81_update_identity(d,line);
+     nova_nf_text(f,card.x+24,ty,140,"Identité",13,1,DM_GREY,DM_CARD);
+     nova_nf_text(f,card.x+180,ty,card.w-200,line,13,0,DM_GREY,DM_CARD);ty+=22;
+@@ -234,11 +238,17 @@
+         case 2:res="Pilote actif - câble réseau non branché.";break;
+         case 3:res="Pilote actif - câble réseau branché, lien OK.";break;
+         case 4:res="Le composant a changé : vérification annulée.";break;
++        case 5:res="Son joué : deux notes. Si tu les as entendues, le son fonctionne.";break;
++        case 6:res="Le son n'a pas pu être joué (la puce n'a pas répondu à temps).";break;
++        case 8:res=a.state==NOVA_UPDATE_R81_ACTIVE?"Vérifié : le pilote NOVA de ce composant fonctionne.":
++                   "Vérifié : NOVA n'a pas encore de pilote pour ce composant.";break;
+         }
+-        nova_nf_text(f,card.x+24,ty,card.w-48,res,15,1,nova_r81_update_ui.check_code>=2&&nova_r81_update_ui.check_code<=3?0x137333:0xb06000,DM_CARD);
++        int good=(nova_r81_update_ui.check_code>=2&&nova_r81_update_ui.check_code<=3)||nova_r81_update_ui.check_code==5||
++                 (nova_r81_update_ui.check_code==8&&a.state==NOVA_UPDATE_R81_ACTIVE);
++        nova_nf_text(f,card.x+24,ty,card.w-48,res,15,1,good?0x137333:0xb06000,DM_CARD);
+     }
+     NOVA_UI_RECT chk=nova_r81_update_button_rect(f,NOVA_R81_UPDATE_CHECK);
+-    nova_l32_button(f,chk,"Vérifier",1,1);
++    nova_l32_button(f,chk,c==NOVA_UPDATE_R81_AUDIO&&nova_l49_audio_is(d)?"Tester le son":"Vérifier",1,1);
+ }
+ static void nova_l32_usb_draw(const NOVA_FRAMEBUFFER *f){
+     unsigned pages=nova_r81_update_pages();if(nova_r81_update_ui.page>=pages)nova_r81_update_ui.page=pages-1u;
+--- /home/claude/nova/livraison/NOVA-PC-L48-SOURCES-20261112-1032/SOURCES/nova_rapport_l42.h	2026-11-12 10:14:52.312948571 +0100
++++ l49/SOURCES/nova_rapport_l42.h	2026-11-12 11:30:18.181971178 +0100
+@@ -120,6 +120,35 @@
+     return 0;
+ }
+ 
++/* L49 : demande a la cle d'enregistrer pour de bon ce qu'elle garde en memoire
++ * de passage (SCSI SYNCHRONIZE CACHE(10), sans donnees), comme Linux avant
++ * d'eteindre. Essai portable L48 (12/11) : bandeau vert (relecture conforme)
++ * mais RAPPORT.TXT vide sous Windows apres << Redemarrer >>. Une cle qui ne
++ * connait pas cette commande la refuse : ce n'est pas une erreur du rapport. */
++static int nova_rap_sync_status = -1;
++static int nova_rap_sync(NOVA_XHCI *x, NOVA_XHCI_DEVICE *d) {
++    uint8_t *cbw = d->sector + 2048u, *csw = d->sector + 3072u;
++    nova_xhci_zero(cbw, 64);
++    nova_xhci_zero(csw, 64);
++    uint32_t tag = ++d->msc_tag, n = 0;
++    cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43; /* "USBC", aucune donnee */
++    for (unsigned i = 0; i < 4u; i++)
++        cbw[4 + i] = (uint8_t)(tag >> (8u * i));
++    cbw[13] = d->msc_lun;
++    cbw[14] = 10;
++    cbw[15] = 0x35;         /* SYNCHRONIZE CACHE(10), toute la cle */
++    int s = nova_xhci_bulk(x, d, &d->bulk_out, d->msc_out, cbw, 31, &n);
++    if (!s && n != 31u) s = NOVA_XHCI_TRANSFER;
++    if (!s) {
++        s = nova_xhci_bulk(x, d, &d->bulk_in, d->msc_in, csw, 13, &n);
++        if (!s && n != 13u) s = NOVA_XHCI_TRANSFER;
++    }
++    if (s) { nova_rap_sync_status = 100 + s; return s; }
++    uint32_t rtag = (uint32_t)csw[4] | ((uint32_t)csw[5] << 8) | ((uint32_t)csw[6] << 16) | ((uint32_t)csw[7] << 24);
++    nova_rap_sync_status = rtag != tag ? 99 : (int)csw[12]; /* 0 = fait, 1 = refusee par la cle */
++    return 0;
++}
++
+ /* ---------- FAT32 (lecture seule) ---------- */
+ static uint32_t nova_rap_le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+ static uint32_t nova_rap_le16(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
+@@ -371,6 +400,7 @@
+         if (s) { nova_rap.detail = (uint32_t)s; return nova_rap.status = NOVA_RAP_WRITE; }
+         nova_rap.written++;
+     }
++    (void)nova_rap_sync(x, d); /* L49 : non bloquant */
+     /* relecture du premier secteur */
+     int s = nova_rap_read(x, d, nova_rap.lba[0]);
+     if (s) { nova_rap.detail = (uint32_t)s; return nova_rap.status = NOVA_RAP_VERIFY; }

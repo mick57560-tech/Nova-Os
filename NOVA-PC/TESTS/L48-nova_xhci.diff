@@ -1,0 +1,64 @@
+--- l47-src/NOVA-SOURCES-L47/SOURCES/nova_xhci.h	2026-11-11 22:13:27.000000000 +0100
++++ l48/SOURCES/nova_xhci.h	2026-11-12 10:14:44.220948090 +0100
+@@ -101,7 +101,8 @@
+     /* L24 : evenements arrives pendant une commande ou un transfert de controle,
+      * traites ensuite par nova_xhci_poll ; branchements a chaud en attente. */
+     NOVA_XHCI_TRB deferred[NOVA_XHCI_DEFERRED];
+-    uint8_t deferred_head, deferred_count, in_maintenance, reserved2;
++    /* L48 : initializing = 1 seulement pendant nova_xhci_start (budget global 30 s). */
++    uint8_t deferred_head, deferred_count, in_maintenance, initializing;
+     uint32_t connect_pending, port_failed, disable_pending, hotplug_count, deferred_lost;
+     /* L25 : derniere cle USB lue (resume pour l'ecran de diagnostic). */
+     uint32_t disk_count, disk_blocks, disk_block_bytes, disk_status;
+@@ -191,7 +192,10 @@
+         x->stagnant_reads = 0;
+     }
+     x->last_time = n;
+-    if (n - x->started >= NOVA_XHCI_INIT_MS || n - begin >= budget)
++    /* L48 (correctif P10/P14 COCO) : le budget global de 30 s compte depuis le
++     * demarrage du controleur et ne vaut que pendant la mise en route. Apres,
++     * seule la fenetre propre a l'operation (begin, budget) s'applique. */
++    if ((x->initializing && n - x->started >= NOVA_XHCI_INIT_MS) || n - begin >= budget)
+         return NOVA_XHCI_LIMIT;
+     return 0;
+ }
+@@ -200,10 +204,17 @@
+     int status = time_status == NOVA_XHCI_CLOCK ? NOVA_XHCI_CLOCK : failure;
+     return nova_xhci_error(x, status, stage, nova_xhci_elapsed(x, begin));
+ }
++/* L48 : pendant la mise en route, refuse toute operation au-dela des 30 s
++ * (inchange). En regime normal, ouvre simplement la fenetre de l'operation
++ * a son depart : commande 5 s, controle 1 s, bulk 3 s, attente registre 1 s.
++ * Avant L48, tout transfert lance plus de 30 s apres le demarrage echouait
++ * (essai portable L44 : rapport a 137 s, XHCI_ERROR|11|0x90000002). */
+ static inline int nova_xhci_wait_begin(NOVA_XHCI *x, uint64_t *begin, int failure, uint32_t stage) {
+-    int status = nova_xhci_time(x, x->started, NOVA_XHCI_INIT_MS);
++    uint64_t from = x->initializing ? x->started : x->last_time;
++    uint64_t budget = x->initializing ? NOVA_XHCI_INIT_MS : UINT64_MAX;
++    int status = nova_xhci_time(x, from, budget);
+     if (status)
+-        return nova_xhci_wait_failure(x, status, failure, stage, x->started);
++        return nova_xhci_wait_failure(x, status, failure, stage, from);
+     *begin = x->last_time;
+     return 0;
+ }
+@@ -940,6 +951,7 @@
+     x->arena = arena;
+     x->started = p->now_ms(p->context);
+     x->last_time = x->started;
++    x->initializing = 1; /* L48 : budget global 30 s actif jusqu'a la fin de start */
+     int moving = 0;
+     for (unsigned i = 0; i < 1000000u; i++) {
+         uint64_t n = p->now_ms(p->context);
+@@ -1232,9 +1244,11 @@
+     }
+     for (unsigned i = 0; i < x->slots; i++)
+         nova_xhci_arm(x, x->devices + i);
++    x->initializing = 0; /* L48 : fin de la mise en route, delais par operation */
+     x->status = 0;
+     return 0;
+ fail:
++    x->initializing = 0;
+     x->status = status;
+     if (run_attempted) {
+         nova_xhci_write(x, x->op, 0);

@@ -1,0 +1,37 @@
+MJOS NOVA PC - SOURCES L50 (12/11/2026) - A GARDER, CE N EST PAS UNE CLE USB
+
+EFI de la cle L50 : SHA256 80465402e0f01279b699a2e425bd1d42442682f123addb61a72fd7f1ee64a0c9
+Base : sources L49 (NOVA-PC-L49-SOURCES-20261112-1136.zip).
+Detail des changements : TESTS/L50-diff-depuis-L49.diff
+
+CONTEXTE (essai L49 sur le portable E5440, 12/11 12 h 40)
+- Wi-Fi 7260 : premiere recherche reussie (etape 9, 22 commandes / 22
+  reponses, calibrations 15 recues, NCH 2944 octets). 2 reseaux seulement :
+  SFR_A53E canal 8 (-38 dBm) et canal 52 (-50 dBm) = repetiteur SFR reste
+  branche chez Michel (debranche depuis). La Freebox n'a pas ete entendue.
+
+CHANGEMENTS L49 -> L50
+- nova_wifi_iwm_l35.h
+  * Recherche en 3 passages (resultats cumules, doublons par adresse) :
+    passage 1 = reglages L49 (ecoute passive 110 ms/canal), passages 2 et 3
+    = 150 ms/canal ; si la puce refuse 150, retour a 110. Attente de la fin
+    de recherche (SCAN_OFFLOAD_COMPLETE) ; si seule la fin de tour arrive,
+    on continue 2 s apres. Toujours PASSIF : aucune emission.
+  * Diagnostic : trames recues, CRC faux, balises/reponses, balises par canal
+    reellement ecoute, notifications de fin (canaux scannes, dernier canal,
+    statut), duree de chaque passage.
+- nova_kernel.c
+  * Rapport : adresse (BSSID) de chaque reseau + detail de la recherche.
+  * Reseau et Wi-Fi : regroupement par nom (2,4 + 5 GHz sur une ligne).
+  * Numero de version L50.
+  * Mode d'essai NOVA_L35_FAKE=1 : un reseau d'exemple sur deux bandes.
+- Inchanges : nova_xhci.h (depuis L48), nova_rapport_l42.h (depuis L49).
+
+PREUVES (QEMU 8.2.2 + OVMF)
+- Demarrage, cle + clavier + souris USB, RAPPORT|0|0|128, "Version : L50".
+- Mise en page : regroupement "2,4 + 5 GHz", lignes du rapport (mode d'essai).
+- La recherche Wi-Fi elle-meme n'est PAS testable dans QEMU : a essayer sur
+  le portable.
+
+RECOMPILER (autonome)
+  bash COMPILATION/construire.sh   -> CONSTRUCTION/BOOTX64.EFI (empreinte ci-dessus)

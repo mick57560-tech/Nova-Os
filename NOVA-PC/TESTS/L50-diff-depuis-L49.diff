@@ -1,0 +1,217 @@
+--- /home/claude/nova/livraison/NOVA-PC-L49-SOURCES-20261112-1136/SOURCES/nova_kernel.c	2026-11-12 11:32:39.148501400 +0100
++++ l50/SOURCES/nova_kernel.c	2026-11-12 13:07:11.745423847 +0100
+@@ -4034,7 +4034,7 @@
+ static void nova_l22_draw(const NOVA_FRAMEBUFFER *f){
+     fill(f,0,0,(int)f->width,(int)f->height,0x061433);
+     fill(f,0,0,(int)f->width,44,0x123a7a);
+-    text(f,24,12,"MJOS NOVA PC - DIAGNOSTIC MATERIEL L49",2,0xffffff);
++    text(f,24,12,"MJOS NOVA PC - DIAGNOSTIC MATERIEL L50",2,0xffffff);
+     int y=56;char l[96];int p;
+     nova_l22_line(f,&y,"PHOTOGRAPHIE CET ECRAN ET ENVOIE LA PHOTO",0xffd36b);
+     p=0;l[0]=0;nova_l22_cat(l,&p,"RESEAU 8086:");nova_l22_hex(l,&p,nova_r7_ethernet.model,4);
+@@ -4198,7 +4198,11 @@
+       "Memoire de la carte lue : 2,4 GHz et 5 GHz","Radio calibree","Microprogramme principal demarre","Radio prete : ecoute des reseaux (environ 5 secondes)..."};
+      for(int i=0;i<8;i++)nw_log(&nova_iwm,st[i],0,-1);nw_log(&nova_iwm,"Recherche terminee : reseaux trouves",3,0);nova_iwm.step=9;nova_iwm.found=1;
+      static const char *nm[3]={"Livebox-EXEMPLE","Voisin_5G","Reseau test"};int rs[3]={-48,-70,-85},ch[3]={6,44,11};
+-     for(int i=0;i<3;i++){NW_NET *n=&nova_iwm.net[i];nw_copy(n->ssid,nm[i],16);n->rssi=rs[i];n->chan=ch[i];n->secure=i!=2;}nova_iwm.net[3].hidden=1;nova_iwm.net[3].rssi=-80;nova_iwm.net[3].chan=1;nova_iwm.net[3].secure=1;nova_iwm.nnet=4;}
++     for(int i=0;i<3;i++){NW_NET *n=&nova_iwm.net[i];nw_copy(n->ssid,nm[i],16);n->rssi=rs[i];n->chan=ch[i];n->secure=i!=2;}nova_iwm.net[3].hidden=1;nova_iwm.net[3].rssi=-80;nova_iwm.net[3].chan=1;nova_iwm.net[3].secure=1;nova_iwm.nnet=4;
++     /* L50 : meme nom sur 5 GHz (regroupement) + chiffres de recherche, mise en page seulement */
++     {NW_NET *n=&nova_iwm.net[4];nw_copy(n->ssid,nm[0],16);n->rssi=-60;n->chan=52;n->secure=1;n->bssid[0]=0x02;nova_iwm.nnet=5;}
++     nova_iwm.sc_passes=3;nova_iwm.sc_done_n=3;nova_iwm.sc_dwell[0]=110;nova_iwm.sc_dwell[1]=nova_iwm.sc_dwell[2]=150;nova_iwm.sc_ms[0]=5600;nova_iwm.sc_ms[1]=nova_iwm.sc_ms[2]=7400;
++     nova_iwm.sc_mpdu=812;nova_iwm.frames=640;nova_iwm.sc_iter_n=3;nova_iwm.sc_iter_scanned=37;nova_iwm.sc_iter_last=165;nova_iwm.sc_off_n=3;nova_iwm.sc_chan_hits[6]=300;nova_iwm.sc_chan_hits[44]=200;nova_iwm.sc_chan_hits[52]=140;}
+ #else
+     if(!nova_iwm_scan_run(&nova_iwm,platform,nova_l35_draw)&&!nova_iwm.found)return; /* pas de 7260 : on passe */
+ #endif
+@@ -4269,27 +4273,38 @@
+     nova_nf_text(f,c2.x+64,c2.y+36,c2.w-200,l2,13,1,nova_iwm.failed?0xb3261e:DM_GREY,DM_CARD);
+     nova_nf_text(f,c2.x+64,c2.y+58,c2.w-200,l3,13,0,DM_GREY,DM_CARD);
+     nova_l32_pill(f,c2.x+c2.w-16,c2.y+(c2.h-26)/2,p2,DM_CARD);
+-    /* 3. Reseaux Wi-Fi a proximite : uniquement ceux reellement entendus */
++    /* 3. Reseaux Wi-Fi a proximite : uniquement ceux reellement entendus.
++     * L50 : un meme nom emis sur 2,4 et 5 GHz (box, repeteur) = UNE ligne,
++     * comme Windows. Le rapport garde le detail par appareil. */
++    typedef struct {int first,rssi,b24,b5,ch,secure,count;} NOVA_L50_GROUP;
++    static NOVA_L50_GROUP grp[NW_MAXNET];int ng=0;
++    for(int i=0;i<nova_iwm.nnet&&i<NW_MAXNET;i++){NW_NET *nt=&nova_iwm.net[i];int g=-1;
++        if(!nt->hidden)for(int k=0;k<ng;k++){NW_NET *o=&nova_iwm.net[grp[k].first];if(o->hidden)continue;int same=1;for(int c=0;c<33;c++){if(o->ssid[c]!=nt->ssid[c]){same=0;break;}if(!o->ssid[c])break;}if(same){g=k;break;}}
++        if(g<0){g=ng++;grp[g].first=i;grp[g].rssi=nt->rssi;grp[g].b24=grp[g].b5=0;grp[g].ch=nt->chan;grp[g].secure=0;grp[g].count=0;}
++        if(nt->rssi>grp[g].rssi)grp[g].rssi=nt->rssi;if(nt->chan>14)grp[g].b5=1;else grp[g].b24=1;if(nt->secure)grp[g].secure=1;grp[g].count++;}
+     int ly=y+268;int bx,by,bw,bh;return_button_rect(f,&bx,&by,&bw,&bh);(void)bx;(void)bw;(void)bh;
+-    {char t[64];int q=0;copy_text(t,sizeof(t),"Réseaux Wi-Fi à proximité");if(nova_iwm.nnet>0){while(t[q])q++;t[q++]=' ';t[q++]='(';append_uint(t,&q,(uint32_t)nova_iwm.nnet);t[q++]=')';t[q]=0;}
++    {char t[64];int q=0;copy_text(t,sizeof(t),"Réseaux Wi-Fi à proximité");if(ng>0){while(t[q])q++;t[q++]=' ';t[q++]='(';append_uint(t,&q,(uint32_t)ng);t[q++]=')';t[q]=0;}
+      nova_nf_text(f,x+24,ly,w-48,t,16,1,DM_TEXT,DM_BG);}
+     ly+=26;int rows=(by-8-ly)/40;if(rows<1)rows=1;
+-    if(nova_iwm.nnet<=0){
++    if(ng<=0){
+         NOVA_UI_RECT r={x+24,ly,w-48,36};nova_aa_frame(f,r.x,r.y,r.w,r.h,12,1,DM_ROWLINE,DM_CARD,DM_BG);
+         nova_l49_bars(f,r.x+16,r.y+10,0,DM_CARD);
+-        nova_nf_text(f,r.x+60,r.y+9,r.w-80,nova_iwm.found?"Aucun réseau pour l'instant : le pilote Wi-Fi n'arrive pas encore jusqu'à la recherche.":
+-            "Aucun réseau : pas de puce Wi-Fi pilotée par NOVA sur ce PC.",13,0,DM_GREY,DM_CARD);
++        nova_nf_text(f,r.x+60,r.y+9,r.w-80,!nova_iwm.found?"Aucun réseau : pas de puce Wi-Fi pilotée par NOVA sur ce PC.":
++            nova_iwm.scan_done?"Aucun réseau entendu pendant la recherche.":
++            "Aucun réseau pour l'instant : le pilote Wi-Fi n'arrive pas encore jusqu'à la recherche.",13,0,DM_GREY,DM_CARD);
+     }else{
+-        int shown=nova_iwm.nnet<rows?nova_iwm.nnet:rows;
+-        for(int i=0;i<shown;i++){NW_NET *nt=&nova_iwm.net[i];NOVA_UI_RECT r={x+24,ly+i*40,w-48,36};
++        int shown=ng<rows?ng:rows;
++        for(int i=0;i<shown;i++){NOVA_L50_GROUP *g=&grp[i];NW_NET *nt=&nova_iwm.net[g->first];NOVA_UI_RECT r={x+24,ly+i*40,w-48,36};
+             nova_aa_frame(f,r.x,r.y,r.w,r.h,12,1,DM_ROWLINE,DM_CARD,DM_BG);
+-            nova_l49_bars(f,r.x+16,r.y+10,nt->rssi>-55?4:nt->rssi>-67?3:nt->rssi>-78?2:1,DM_CARD);
++            nova_l49_bars(f,r.x+16,r.y+10,g->rssi>-55?4:g->rssi>-67?3:g->rssi>-78?2:1,DM_CARD);
+             nova_nf_text(f,r.x+60,r.y+8,r.w-330,nt->hidden?"(réseau masqué)":nt->ssid,15,1,DM_TEXT,DM_CARD);
+-            char info[40];int q=0;copy_text(info,sizeof(info),nt->chan>14?"5 GHz, canal ":"2,4 GHz, canal ");while(info[q])q++;append_uint(info,&q,(uint32_t)nt->chan);info[q]=0;
++            char info[40];int q=0;
++            if(g->b24&&g->b5)copy_text(info,sizeof(info),"2,4 + 5 GHz");
++            else{copy_text(info,sizeof(info),g->b5?"5 GHz, canal ":"2,4 GHz, canal ");while(info[q])q++;append_uint(info,&q,(uint32_t)g->ch);info[q]=0;}
+             nova_nf_text(f,r.x+r.w-270,r.y+10,140,info,12,0,DM_GREY,DM_CARD);
+-            NOVA_L32_PILL s;s.text=nt->secure?"Sécurisé":"Ouvert";s.fg=nt->secure?0x137333:0xb06000;s.bg=nt->secure?0xe6f4ea:0xfef7e0;
+-            nova_l32_pill(f,r.x+r.w-14,r.y+5,s,DM_CARD);}
+-        if(nova_iwm.nnet>shown){char t[48];int q=0;copy_text(t,sizeof(t),"+ ");q=2;append_uint(t,&q,(uint32_t)(nova_iwm.nnet-shown));copy_text(t+q,(int)sizeof(t)-q," autres réseaux");
++            NOVA_L32_PILL sp;sp.text=g->secure?"Sécurisé":"Ouvert";sp.fg=g->secure?0x137333:0xb06000;sp.bg=g->secure?0xe6f4ea:0xfef7e0;
++            nova_l32_pill(f,r.x+r.w-14,r.y+5,sp,DM_CARD);}
++        if(ng>shown){char t[48];int q=0;copy_text(t,sizeof(t),"+ ");q=2;append_uint(t,&q,(uint32_t)(ng-shown));copy_text(t+q,(int)sizeof(t)-q,ng-shown>1?" autres réseaux":" autre réseau");
+             nova_nf_text(f,x+28,ly+shown*40,w-56,t,12,0,DM_GREY,DM_BG);}
+     }
+     nova_l32_chrome(f,"Réseau et Wi-Fi","Retour au bureau");
+@@ -4302,7 +4317,7 @@
+     NOVA_XHCI *u=&nova_usb_controller;
+     nova_rap_begin();
+     nova_rap_line("MJOS NOVA PC - RAPPORT DE DIAGNOSTIC (ecrit par NOVA sur la cle)");
+-    nova_rap_line("Version : L49   |   Fichier : EFI\\NOVA\\RAPPORT.TXT   |   A envoyer tel quel.");
++    nova_rap_line("Version : L50   |   Fichier : EFI\\NOVA\\RAPPORT.TXT   |   A envoyer tel quel.");
+     {NOVA_EFI_TIME t;if(nova_wall.valid&&nova_wall_read(&nova_wall,nova_read_tsc(),nova_clock_ticks_per_ms,&t)){
+         nova_rap_put("Date du PC : ");nova_rap_dec(t.Day);nova_rap_put("/");nova_rap_dec(t.Month);nova_rap_put("/");nova_rap_dec(t.Year);
+         nova_rap_put("  ");nova_rap_dec(t.Hour);nova_rap_put(" h ");nova_rap_dec(t.Minute);nova_rap_nl();}
+@@ -4358,7 +4373,17 @@
+             nova_rap_put(" FH_TX_STATUS=");nova_rap_hex(nova_iwm.dg_tssr,8);nova_rap_put(" FH_TX_ERROR=");nova_rap_hex(nova_iwm.dg_txerr,8);nova_rap_nl();}
+         nova_rap_kv("Reseaux trouves : ",(uint32_t)nova_iwm.nnet);nova_rap_nl();
+         for(int i=0;i<nova_iwm.nnet&&i<NW_MAXNET;i++){NW_NET *nt=&nova_iwm.net[i];nova_rap_put("  * ");nova_rap_put(nt->hidden?"(masque)":nt->ssid);
+-            nova_rap_kv(" | canal ",(uint32_t)nt->chan);nova_rap_put(" | signal ");nova_rap_int(nt->rssi);nova_rap_put(nt->secure?" dBm | securise":" dBm | ouvert");nova_rap_nl();}}
++            nova_rap_kv(" | canal ",(uint32_t)nt->chan);nova_rap_put(" | signal ");nova_rap_int(nt->rssi);nova_rap_put(nt->secure?" dBm | securise":" dBm | ouvert");
++            nova_rap_put(" | adresse ");for(int k=0;k<6;k++){nova_rap_hex(nt->bssid[k],2);if(k<5)nova_rap_put(":");} /* L50 : marque de l'appareil */
++            nova_rap_nl();}
++        /* L50 : detail de la recherche (ecoute passive, rien n'est emis) */
++        nova_rap_kv("Recherche : passages ",(uint32_t)nova_iwm.sc_passes);nova_rap_kv(", complets ",(uint32_t)nova_iwm.sc_done_n);
++        nova_rap_put(", ecoute par canal (ms)");for(int k=0;k<nova_iwm.sc_passes&&k<3;k++)nova_rap_kv(k?"/":" ",(uint32_t)nova_iwm.sc_dwell[k]);
++        nova_rap_put(", duree (ms)");for(int k=0;k<nova_iwm.sc_passes&&k<3;k++)nova_rap_kv(k?"/":" ",nova_iwm.sc_ms[k]);nova_rap_nl();
++        nova_rap_kv("Trames recues ",nova_iwm.sc_mpdu);nova_rap_kv(", CRC faux ",nova_iwm.sc_crc_bad);nova_rap_kv(", balises et reponses ",(uint32_t)nova_iwm.frames);nova_rap_nl();
++        nova_rap_kv("Fins de tour ",(uint32_t)nova_iwm.sc_iter_n);nova_rap_kv(" (canaux ",nova_iwm.sc_iter_scanned);nova_rap_kv(", dernier ",nova_iwm.sc_iter_last);
++        nova_rap_kv(", statut ",nova_iwm.sc_iter_status);nova_rap_kv(")  fins de recherche ",(uint32_t)nova_iwm.sc_off_n);nova_rap_kv(" (statut ",nova_iwm.sc_off_status);nova_rap_line(")");
++        nova_rap_put("Canaux entendus (canal:balises) :");{int any=0;for(unsigned c=1;c<200u;c++)if(nova_iwm.sc_chan_hits[c]){nova_rap_kv(" ",c);nova_rap_kv(":",nova_iwm.sc_chan_hits[c]);any=1;}if(!any)nova_rap_put(" aucun");}nova_rap_nl();}
+ #endif
+     nova_rap_nl();nova_rap_line("=== COMPOSANTS PCI (bus:appareil.fonction fabricant:modele classe) ===");
+     {unsigned shown=0;for(unsigned bus=0;bus<256u&&shown<120u;bus++)for(unsigned dev=0;dev<32u&&shown<120u;dev++){
+@@ -4406,7 +4431,7 @@
+     uint32_t pos=0;
+     for(uint32_t pg=0;pg<pages;pg++){
+         fill(f,0,0,W,H,bg);fill(f,0,0,W,38,0x1a73e8);
+-        {char t[96];int p=0;const char *a="Rapport NOVA L49  -  page ";while(*a)t[p++]=*a++;append_uint(t,&p,pg+1u);t[p++]=' ';t[p++]='/';t[p++]=' ';append_uint(t,&p,pages);t[p]=0;
++        {char t[96];int p=0;const char *a="Rapport NOVA L50  -  page ";while(*a)t[p++]=*a++;append_uint(t,&p,pg+1u);t[p++]=' ';t[p++]='/';t[p++]=' ';append_uint(t,&p,pages);t[p]=0;
+          nova_nf_text(f,14,9,W-28,t,17,1,0xffffff,0x1a73e8);}
+         for(int l=0;l<per&&pos<nova_rap_len;l++){
+             char line[200];int n=0;
+--- /home/claude/nova/livraison/NOVA-PC-L49-SOURCES-20261112-1136/SOURCES/nova_wifi_iwm_l35.h	2026-11-11 22:13:27.000000000 +0100
++++ l50/SOURCES/nova_wifi_iwm_l35.h	2026-11-12 13:02:57.824992865 +0100
+@@ -59,6 +59,11 @@
+     /* L46 : suivi des calibrations recues et des dernieres commandes */
+     uint16_t pdb_seen[20]; uint32_t pdb_count,pdb_other,pdb_max,pdb_last_type; int pdb_missing;
+     uint32_t ct_code[48]; uint8_t ct_res[48]; uint32_t ct_n;
++    /* L50 : diagnostic de la recherche (essai portable L49 : 2 reseaux seulement,
++     * Freebox absente). Ecoute toujours passive : rien n'est emis. */
++    uint32_t sc_mpdu,sc_crc_bad,sc_ms[3]; int sc_passes,sc_sent,sc_done_n,sc_iter_n,sc_off_n,sc_dwell[3];
++    uint8_t sc_iter_scanned,sc_iter_status,sc_iter_last,sc_off_status;
++    uint16_t sc_chan_hits[200];
+ } NOVA_IWM;
+ static NOVA_IWM nova_iwm;
+ 
+@@ -267,6 +272,7 @@
+     if(len<36)return;uint8_t fc0=f[0];
+     if((fc0&0x0cu)!=0||((fc0&0xf0u)!=0x80u&&(fc0&0xf0u)!=0x50u))return; /* balise ou reponse de sonde */
+     w->frames++;
++    {unsigned hc=(unsigned)w->last_phy.channel;if(hc<200u&&w->sc_chan_hits[hc]<65535u)w->sc_chan_hits[hc]++;} /* L50 */
+     const uint8_t *bssid=f+16;uint16_t cap=(uint16_t)(f[34]|(f[35]<<8));
+     char ssid[33];int sl=0,chan=0,rsn=0,hidden=1;ssid[0]=0;
+     for(uint32_t o=36;o+2<=len;){uint8_t id=f[o],l=f[o+1];if(o+2u+l>len)break;const uint8_t *v=f+o+2;
+@@ -320,11 +326,18 @@
+         case IWM_INIT_COMPLETE_NOTIF:w->init_flags|=IWM_INIT_COMPLETE;break;
+         case IWM_REPLY_RX_PHY_CMD:nw_copy(&w->last_phy,pkt->data,sizeof(w->last_phy));break;
+         case IWM_REPLY_RX_MPDU_CMD:{
+-            const struct iwm_rx_mpdu_res_start *r=(const void *)pkt->data;uint32_t fl=r->byte_count;
++            const struct iwm_rx_mpdu_res_start *r=(const void *)pkt->data;uint32_t fl=r->byte_count;w->sc_mpdu++;
+             if(fl+sizeof(*r)+4u<=plen){uint32_t st=*(const uint32_t *)(pkt->data+sizeof(*r)+fl);
++                if(!(st&IWM_RX_MPDU_RES_STATUS_CRC_OK))w->sc_crc_bad++;
+                 if((st&IWM_RX_MPDU_RES_STATUS_CRC_OK)&&(st&IWM_RX_MPDU_RES_STATUS_OVERRUN_OK))nw_parse_beacon(w,pkt->data+sizeof(*r),fl);}
+             break;}
+-        case IWM_SCAN_ITERATION_COMPLETE:case IWM_SCAN_OFFLOAD_COMPLETE:w->scan_done=1;break;
++        case IWM_SCAN_ITERATION_COMPLETE:{ /* L50 : fin d'un tour de tous les canaux */
++            if(plen>=4u){const struct iwm_lmac_scan_complete_notif *n=(const void *)pkt->data;
++                w->sc_iter_scanned=n->scanned_channels;w->sc_iter_status=n->status;w->sc_iter_last=n->last_channel;}
++            w->sc_iter_n++;w->scan_done=1;break;}
++        case IWM_SCAN_OFFLOAD_COMPLETE:{ /* L50 : fin de la recherche demandee */
++            if(plen>=4u){const struct iwm_periodic_scan_complete *n=(const void *)pkt->data;w->sc_off_status=n->status;}
++            w->sc_off_n++;w->scan_done=1;break;}
+         case IWM_REPLY_ERROR:{const struct iwm_error_resp *e=(const void *)pkt->data;w->fw_error=1;w->fw_error_code=e->error_type;w->fw_error_cmd=e->cmd_id;break;}
+         default:break;
+         }
+@@ -556,14 +569,14 @@
+     c.txchain_info=nw_tx_ant(w);
+     return nw_cmd(w,IWM_PHY_CONTEXT_CMD,0,0,&c,sizeof(c),0,0);
+ }
+-static int nw_scan(NOVA_IWM *w){
++static int nw_scan(NOVA_IWM *w,uint16_t passive_dwell,int reset){
+     static const uint8_t ch24[13]={1,2,3,4,5,6,7,8,9,10,11,12,13};
+     static const uint8_t ch5[24]={36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,149,153,157,161,165};
+     uint32_t nch=w->n_scan_ch;
+     uint32_t req_len=sizeof(struct iwm_scan_req_lmac)+sizeof(struct iwm_scan_channel_cfg_lmac)*nch+sizeof(struct iwm_scan_probe_req_v1);
+     static uint8_t buf[4096];if(req_len>IWM_MAX_CMD_PAYLOAD_SIZE||req_len>sizeof(buf))return 0;nw_zero(buf,req_len);
+     struct iwm_scan_req_lmac *r=(struct iwm_scan_req_lmac *)buf;
+-    r->active_dwell=10;r->passive_dwell=110;r->fragmented_dwell=44;r->extended_dwell=90;
++    r->active_dwell=10;r->passive_dwell=passive_dwell;r->fragmented_dwell=44;r->extended_dwell=90; /* L50 : 110 = valide L49 */
+     r->scan_prio=IWM_SCAN_PRIORITY_HIGH;
+     uint8_t ra=nw_rx_ant(w);r->rx_chain_select=(uint16_t)((ra<<IWM_PHY_RX_CHAIN_VALID_POS)|(ra<<IWM_PHY_RX_CHAIN_FORCE_MIMO_SEL_POS)|
+         (ra<<IWM_PHY_RX_CHAIN_FORCE_SEL_POS)|(1u<<IWM_PHY_RX_CHAIN_DRIVER_FORCE_POS));
+@@ -590,7 +603,7 @@
+         *q++=1;*q++=8;for(int i=0;i<8;i++)*q++=r5[i];pq->band_data[1].len=10;}
+     pq->common_data.offset=(uint16_t)(q-f);pq->common_data.len=0;
+     r->schedule[0].iterations=1;r->schedule[0].full_scan_mul=1;r->channel_opt[0].non_ebs_ratio=1;r->channel_opt[1].non_ebs_ratio=1;
+-    w->scan_done=0;w->nnet=0;w->frames=0;
++    w->scan_done=0;if(reset){w->nnet=0;w->frames=0;}
+     return nw_cmd(w,IWM_SCAN_OFFLOAD_REQUEST_CMD,0,0,buf,(uint16_t)req_len,0,0);
+ }
+ 
+@@ -653,11 +666,30 @@
+     if(ok){struct iwm_device_power_cmd pc;nw_zero(&pc,sizeof(pc));pc.flags=IWM_DEVICE_POWER_FLAGS_POWER_SAVE_ENA_MSK;ok=nw_cmd(w,IWM_POWER_TABLE_CMD,0,0,&pc,sizeof(pc),0,0);}
+     nw_unlock(w);
+     if(!ok){w->failed=1;nw_log(w,"Échec : contextes radio",w->fw_error_code,1);if(pr)pr(w);nw_stop_device(w);return 0;}
+-    nw_step(w,pr,"Radio prête : écoute des réseaux (environ 5 secondes)...");
+-    if(!nw_scan(w)){w->failed=1;nw_log(w,"Échec : commande de recherche",w->fw_error_code,1);if(pr)pr(w);nw_stop_device(w);return 0;}
+-    {uint64_t t0=nova_read_tsc(),per=nova_clock_ticks_per_ms?nova_clock_ticks_per_ms:2000000u,lim=per*15000u,last=t0;
+-     while(!w->scan_done&&nova_read_tsc()-t0<lim){nw_rx_poll(w);if(pr&&nova_read_tsc()-last>per*700u){last=nova_read_tsc();pr(w);}}}
+-    nw_log(w,w->scan_done?"Recherche terminée : réseaux trouvés":"Recherche arrêtée (délai) : réseaux trouvés",(uint32_t)w->nnet,0);w->step++;
++    nw_step(w,pr,"Radio prête : écoute des réseaux (environ 15 secondes)...");
++    /* L50 : trois passages d'ecoute. Le 1er avec les reglages valides en L49
++     * (110 ms par canal), les suivants plus longs (150 ms, une balise toutes les
++     * ~102 ms) ; si la puce refuse, retour a 110 ms. Les resultats s'ajoutent. */
++    {uint64_t per=nova_clock_ticks_per_ms?nova_clock_ticks_per_ms:2000000u;
++     for(int pass=0;pass<3;pass++){
++        uint16_t dw=pass?150u:110u;int off0=w->sc_off_n;
++        int sent=nw_scan(w,dw,pass==0);
++        if(!sent&&pass){dw=110u;sent=nw_scan(w,dw,0);}
++        if(!sent){if(!pass){w->failed=1;nw_log(w,"Échec : commande de recherche",w->fw_error_code,1);if(pr)pr(w);nw_stop_device(w);return 0;}break;}
++        w->sc_passes=pass+1;w->sc_sent++;w->sc_dwell[pass]=dw;
++        uint64_t t0=nova_read_tsc(),lim=per*20000u,last=t0,iter_at=0;
++        while(w->sc_off_n==off0&&nova_read_tsc()-t0<lim){
++            nw_rx_poll(w);
++            if(w->scan_done&&!iter_at)iter_at=nova_read_tsc();
++            if(iter_at&&nova_read_tsc()-iter_at>per*2000u)break; /* fin de tour vue, fin de recherche absente : on continue */
++            if(pr&&nova_read_tsc()-last>per*700u){last=nova_read_tsc();pr(w);}}
++        {uint64_t t1=nova_read_tsc();while(nova_read_tsc()-t1<per*300u)nw_rx_poll(w);} /* vider les derniers paquets */
++        w->sc_ms[pass]=(uint32_t)((nova_read_tsc()-t0)/per);
++        if(!w->scan_done)break;
++        w->sc_done_n++;
++     }}
++    nw_log(w,w->sc_done_n?"Recherche terminée : réseaux trouvés":"Recherche arrêtée (délai) : réseaux trouvés",(uint32_t)w->nnet,0);w->step++;
++    if(w->sc_done_n)w->scan_done=1; /* L50 : au moins un passage complet */
+     nw_stop_device(w);
+     /* tri par force du signal */
+     for(int i=1;i<w->nnet;i++){NW_NET t=w->net[i];int j=i-1;while(j>=0&&w->net[j].rssi<t.rssi){w->net[j+1]=w->net[j];j--;}w->net[j+1]=t;}
