@@ -81,7 +81,7 @@ run: $(B)/hermes.img installer
 run-serial: $(B)/hermes.img installer
 	$(QEMU) -display none -serial stdio
 
-test: $(B)/hermes.img $(PROGS)
+test: $(B)/hermes.img $(PROGS) esp
 	python3 tests/run_tests.py $<
 
 clean:
@@ -89,3 +89,46 @@ clean:
 
 .SECONDARY:
 .PHONY: all disque installer run run-serial test clean
+
+# ---------------------------------------------------------------------------
+# Démarrage UEFI : chargeur BOOTX64.EFI + partition EFI prête à copier
+# ---------------------------------------------------------------------------
+UEFI_CFLAGS := -target x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone \
+               -fno-stack-protector -fno-builtin -mno-stack-arg-probe -O2 -Wall -Wextra -Werror
+ESP  := $(B)/esp
+OVMF := /usr/share/ovmf/OVMF.fd
+
+$(B)/uefi:
+	mkdir -p $@
+$(B)/uefi/trampoline.bin: boot/uefi/trampoline.asm | $(B)/uefi
+	nasm -f bin $< -o $@
+$(B)/uefi/trampoline.h: $(B)/uefi/trampoline.bin
+	python3 tools/bin2c.py $< $@ trampoline_bin
+$(B)/uefi/loader.o: boot/uefi/loader.c boot/uefi/efi.h $(B)/uefi/trampoline.h
+	clang $(UEFI_CFLAGS) -I$(B)/uefi -c $< -o $@
+$(B)/uefi/BOOTX64.EFI: $(B)/uefi/loader.o
+	lld-link -subsystem:efi_application -entry:efi_main -nodefaultlib -out:$@ $<
+
+# disque des programmes (16 Mio) lu en mémoire par le chargeur
+$(B)/uefi/disque.img: $(PROGS) README.md tools/hmfs.py | $(B)/uefi
+	python3 tools/hmfs.py formater $@ 16 hermes
+	python3 tools/hmfs.py mkdir $@ /bin
+	@for p in $(PROGS); do python3 tools/hmfs.py mettre $@ $$p /bin/$$(basename $$p) || exit 1; done
+	python3 tools/hmfs.py mkdir $@ /documents
+	python3 tools/hmfs.py mettre $@ README.md /documents/README.md
+
+# Arborescence de la partition EFI :
+#   EFI/BOOT/BOOTX64.EFI             (démarrage par défaut, pour QEMU / clé)
+#   EFI/hermes/hermes.efi            (à déclarer dans le micrologiciel du PC)
+#   EFI/hermes/kernel.bin, disque.img
+esp: $(B)/uefi/BOOTX64.EFI $(B)/kernel.bin $(B)/uefi/disque.img
+	mkdir -p $(ESP)/EFI/BOOT $(ESP)/EFI/hermes
+	cp $(B)/uefi/BOOTX64.EFI $(ESP)/EFI/BOOT/BOOTX64.EFI
+	cp $(B)/uefi/BOOTX64.EFI $(ESP)/EFI/hermes/hermes.efi
+	cp $(B)/kernel.bin $(B)/uefi/disque.img $(ESP)/EFI/hermes/
+	@echo "Partition EFI prête : $(ESP)"
+
+run-uefi: esp
+	qemu-system-x86_64 -bios $(OVMF) -m 512 -drive format=raw,file=fat:rw:$(ESP) -serial stdio
+
+.PHONY: esp run-uefi

@@ -9,7 +9,7 @@
 static u32 *lfb;
 struct surface screen;                 /* tampon arrière (tout l'écran) */
 int gfx_on;
-static u32 lfb_phys;
+static u32 lfb_phys, lfb_stride, lfb_rgb, from_uefi;
 
 static void dispi(u16 idx, u16 val) { outw(DISPI_INDEX, idx); outw(DISPI_DATA, val); }
 static u16  dispi_get(u16 idx) { outw(DISPI_INDEX, idx); return inw(DISPI_DATA); }
@@ -26,11 +26,25 @@ int gfx_init(int w, int h) {
     if (!screen.px) return -3;
     screen.w = w; screen.h = h;
     paging_map_identity(lfb_phys, 16u << 20);           /* 16 Mio de mémoire vidéo */
+    lfb_stride = (u32)w;
+    return 0;
+}
+
+/* Écran déjà réglé par le micrologiciel UEFI : n'importe quelle carte graphique */
+int gfx_init_fb(const struct bootinfo *bi) {
+    if (!bi->fb || bi->width < 640 || bi->height < 480) return -1;
+    if (bi->fb >= USER_BASE && bi->fb < USER_END) return -2;
+    screen.px = frames_alloc_contig((bi->width * bi->height * 4 + 4095) / 4096);
+    if (!screen.px) return -3;
+    screen.w = (int)bi->width; screen.h = (int)bi->height;
+    lfb_phys = bi->fb; lfb_stride = bi->pitch / 4; lfb_rgb = bi->format == 1; from_uefi = 1;
+    paging_map_identity(lfb_phys, bi->pitch * bi->height);
     return 0;
 }
 
 /* Bascule réellement l'écran (après avoir recopié le texte affiché) */
 void gfx_start(void) {
+    if (from_uefi) { lfb = (u32 *)lfb_phys; gfx_on = 1; return; }
     dispi(4, 0);                                         /* désactive */
     dispi(1, (u16)screen.w); dispi(2, (u16)screen.h); dispi(3, 32);
     dispi(4, 0x01 | 0x40);                               /* active + mémoire linéaire */
@@ -123,6 +137,9 @@ void gfx_line(struct surface *s, const struct rect *clip, int x0, int y0, int x1
 void gfx_present(const struct rect *r0) {
     struct rect r = *r0, all = { 0, 0, screen.w, screen.h };
     if (!rect_clip(&r, &all)) return;
-    for (int j = 0; j < r.h; j++)
-        memcpy(lfb + (r.y + j) * screen.w + r.x, screen.px + (r.y + j) * screen.w + r.x, (u32)r.w * 4);
+    for (int j = 0; j < r.h; j++) {
+        u32 *dst = lfb + (u32)(r.y + j) * lfb_stride + (u32)r.x, *src = screen.px + (r.y + j) * screen.w + r.x;
+        if (!lfb_rgb) memcpy(dst, src, (u32)r.w * 4);
+        else for (int i = 0; i < r.w; i++) { u32 c = src[i]; dst[i] = (c & 0xFF00) | (c >> 16 & 0xFF) | (c & 0xFF) << 16; }
+    }
 }

@@ -621,6 +621,77 @@ def t_network(image, tmpdir, capture):
     fs.f.close()
 
 
+class UefiVM(VM):
+    """Hermès démarré par un vrai micrologiciel UEFI (OVMF), depuis une partition EFI."""
+    def __init__(self, esp, disk=None, extra=()):
+        self.tmp = tempfile.mkdtemp(prefix="hermes-")
+        self.mon_path = os.path.join(self.tmp, "mon.sock")
+        drives = ["-drive", f"format=raw,file=fat:rw:{esp}"]
+        if disk:
+            drives += ["-drive", f"format=raw,file={disk}"]
+        self.p = subprocess.Popen(
+            ["qemu-system-x86_64", "-bios", "/usr/share/ovmf/OVMF.fd", "-m", "512", *drives, "-display", "none",
+             "-serial", "stdio", "-monitor", f"unix:{self.mon_path},server,nowait", "-no-reboot", *extra],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.buf = b""
+
+    def boot(self):
+        return self.read_until(PROMPT, 90)
+
+
+def t_uefi(image, tmpdir, capture):
+    section("Démarrage UEFI (micrologiciel OVMF, comme un PC moderne)")
+    esp = os.path.join(HERE, "..", "build", "esp")
+    if not os.path.exists(os.path.join(esp, "EFI", "BOOT", "BOOTX64.EFI")):
+        check("partition EFI construite (make esp)", False, esp); return
+    vm = UefiVM(esp)
+    try:
+        early = vm.read_until("multitâche", 90)
+        vm.monitor("stop")
+        img = vm.pixel_grab()
+        vm.monitor("cont")
+        check("chargeur UEFI : noyau lancé en mode protégé 32 bits", "démarré par UEFI" in early, early[-500:])
+        lit = sum(1 for y in range(160, 500, 4) for x in range(20, 700, 4) if img.getpixel((x, y)) != (0, 0, 0))
+        check("console précoce dessinée dans l'écran UEFI (avant le bureau)", lit > 200 and near(img.getpixel((300, 6)), 0xAAAAAA, 10), lit)
+        boot = early + vm.boot()
+        check("écran fourni par UEFI (GOP) en 1024x768", "graphisme : 1024x768" in boot and "écran UEFI GOP" in boot, boot[-600:])
+        check("programmes lus sur la partition EFI", "lu sur la partition EFI" in boot, boot[-600:])
+        check("réseau et DHCP aussi en UEFI", "adresse IP 10.0.2.15 obtenue par DHCP" in boot, boot[-400:])
+        out = vm.cmd("info")
+        check("info : mode de démarrage UEFI affiché", "Démarrage  : UEFI" in out and "1024x768" in out, out)
+        out = vm.cmd("bonjour uefi")
+        check("programme isolé (anneau 3) lancé en UEFI", "[bonjour] [uefi]" in out, out)
+        out = vm.cmd("securite", 20)
+        check("securite en UEFI : 12/12", "12/12" in out, out)
+        out = vm.cmd("test", 30)
+        check("autotests du noyau en UEFI", "tous les tests sont passés" in out, out)
+        vm.cmd("fractale &"); vm.read_until("image calculée", 30); vm.cmd("")
+        f = vm.windows().get("Fractale de Mandelbrot")
+        img = vm.pixel_grab()
+        ok = f is not None and len({img.getpixel((f[1] + 1 + x, f[2] + 24 + 150)) for x in range(0, 400, 10)}) > 5
+        check("fenêtre graphique d'un programme visible à l'écran UEFI", ok, f)
+        if capture:
+            vm.cmd("ouvrir horloge"); time.sleep(1.5)
+            vm.screenshot(os.path.join(capture, "uefi.png"))
+        check("extinction ACPI en UEFI", vm.shutdown() == 0)
+    finally:
+        vm.close()
+    disk = os.path.join(tmpdir, "uefi-persistant.img")
+    make_disk(disk, "persistant")
+    vm = UefiVM(esp, disk)
+    try:
+        boot = vm.boot()
+        check("UEFI + disque HermèsFS : le disque persistant est préféré", "« persistant » monté depuis hd1" in boot, boot[-500:])
+        vm.cmd("ecrire /uefi.txt écrit après un démarrage UEFI")
+        vm.shutdown()
+    finally:
+        vm.close()
+    fs = hmfs.HMFS(disk)
+    data = fs.read(fs.inode(fs.lookup("/uefi.txt")))
+    check("fichier écrit en UEFI relu par le PC", data == "écrit après un démarrage UEFI\n".encode(), data)
+    fs.f.close()
+
+
 def main():
     image = sys.argv[1] if len(sys.argv) > 1 else "build/hermes.img"
     capture = sys.argv[sys.argv.index("--capture") + 1] if "--capture" in sys.argv else None
@@ -631,6 +702,7 @@ def main():
         run(t_programs, image, tmpdir, capture)
         run(t_graphics, image, tmpdir, capture)
         run(t_network, image, tmpdir, capture)
+        run(t_uefi, image, tmpdir, capture)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     ok = sum(results)

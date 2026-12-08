@@ -14,7 +14,19 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.6.0"
+#define HERMES_VERSION "0.7.0"
+
+/* Bloc laissé à 0x7E00 par le chargeur UEFI (boot/uefi/loader.c) ; absent au démarrage BIOS */
+struct bootinfo {
+    u32 magic, fb, width, height, pitch, format;     /* écran GOP (format 0 = BGRX, 1 = RGBX) */
+    u32 disk, disk_size;                              /* disque des programmes lu sur la partition EFI */
+    char vendor[32];                                  /* micrologiciel */
+};
+#define BOOTINFO_MAGIC 0x46455548u                   /* « HUEF » */
+static inline struct bootinfo *boot_uefi(void) {
+    struct bootinfo *b = (struct bootinfo *)0x7E00;
+    return b->magic == BOOTINFO_MAGIC ? b : (struct bootinfo *)0;
+}
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -61,12 +73,14 @@ void console_set_color(u8 fg, u8 bg);
 void console_put_at(int x, int y, const char *s, u8 attr);
 void console_reserve_top(int n, u8 attr);
 void console_go_graphic(void);
+void console_init_uefi(void);
 const u16 *console_cells(void);
 u32  console_take_dirty(void);
 void console_cursor(int *r, int *c);
 u8   console_cp437(u32 cp);
 int  utf8_len(const char *s);
 void serial_init(void);
+int  serial_present(void);
 void serial_putc(char c);
 int  serial_received(void);
 char serial_read(void);
@@ -128,6 +142,7 @@ int  blkdev_register(struct blkdev *d);
 struct blkdev *blkdev_get(const char *name);
 struct blkdev *blkdev_at(int i);
 struct blkdev *ramdisk_create(const char *name, u32 sectors);
+struct blkdev *ramdisk_from_memory(const char *name, void *mem, u32 bytes, const char *model);
 
 /* ---- HermèsFS (codes d'erreur négatifs : voir fs_strerror) ---- */
 #define FS_FILE 1
@@ -257,6 +272,7 @@ extern struct surface screen;
 extern int gfx_on;
 int  gfx_init(int w, int h);
 void gfx_start(void);
+int  gfx_init_fb(const struct bootinfo *bi);
 u32  gfx_lfb(void);
 int  rect_clip(struct rect *r, const struct rect *c);
 void gfx_fill(struct surface *s, const struct rect *clip, int x, int y, int w, int h, u32 c);

@@ -101,7 +101,7 @@ static void serial_irq(struct regs *r) {
 }
 
 void keyboard_init(void) {
-    while (inb(0x64) & 1) inb(0x60);                 /* vide le tampon du contrôleur */
+    for (int i = 0; i < 64 && (inb(0x64) & 1); i++) inb(0x60);   /* vide le tampon (borné : PC sans PS/2) */
     irq_install(1, kbd_irq);
     irq_install(4, serial_irq);
 }

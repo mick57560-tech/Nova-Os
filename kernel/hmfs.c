@@ -555,6 +555,11 @@ int fs_mount(struct blkdev *d) {
 /* Au démarrage : premier disque HermèsFS trouvé, sinon disque en mémoire */
 void fs_init(void) {
     for (int i = 0; blkdev_at(i); i++) if (fs_mount(blkdev_at(i)) == 0) return;
+    struct bootinfo *bi = boot_uefi();                             /* disque lu sur la partition EFI */
+    if (bi && bi->disk && bi->disk_size >= 64 * 1024) {
+        struct blkdev *d = ramdisk_from_memory("efi0", (void *)bi->disk, bi->disk_size, "disque de la partition EFI (en mémoire)");
+        if (d && fs_mount(d) == 0) return;
+    }
     struct blkdev *rd = ramdisk_create("ram0", 2048);              /* 1 Mio */
     if (rd && fs_format(rd, "memoire") == 0) {
         static const char msg[] =

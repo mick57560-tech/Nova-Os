@@ -84,17 +84,25 @@ void mem_init(void) {
     if (count == 0) panic("carte mémoire BIOS absente");
     if (top > USER_BASE) top = USER_BASE;            /* le noyau voit 1 Gio en identité */
     nframes = (u32)(top / PAGE);
-    bitmap = (u8 *)BITMAP_AT;
     u32 bm_bytes = (nframes + 7) / 8;
+    /* Bitmap + tas de 4 Mio : dans la première zone libre au-dessus de 1 Mio assez grande
+     * (sur un vrai PC UEFI, le début de la mémoire n'est pas forcément libre) */
+    u32 need = ((bm_bytes + PAGE - 1) & ~(PAGE - 1)) + (4u << 20), where = 0;
+    for (u32 i = 0; i < count && !where; i++) {
+        if (e[i].type != 1) continue;
+        u64 b = e[i].base < BITMAP_AT ? BITMAP_AT : e[i].base, end = e[i].base + e[i].len;
+        b = (b + PAGE - 1) & ~(u64)(PAGE - 1);
+        if (end > top) end = top;
+        if (b + need <= end) where = (u32)b;
+    }
+    if (!where) panic("pas assez de mémoire libre pour le noyau");
+    bitmap = (u8 *)where;
     memset(bitmap, 0xFF, bm_bytes);
     nfree = 0;
     for (u32 i = 0; i < count; i++) if (e[i].type == 1) mark_range(e[i].base, e[i].len, 0);
-
-    /* Tas : 4 Mio (ou moins si la machine est petite) juste après la bitmap */
-    u32 heap_start = (BITMAP_AT + bm_bytes + PAGE - 1) & ~(PAGE - 1);
-    u32 hsize = 4u << 20;
-    if (heap_start + hsize > top) hsize = ((u32)top - heap_start) / 2;
-    mark_range(0, heap_start + hsize, 1);           /* 0..1 Mio, bitmap, tas : réservés */
+    u32 heap_start = (where + bm_bytes + PAGE - 1) & ~(PAGE - 1), hsize = 4u << 20;
+    mark_range(0, BITMAP_AT, 1);                    /* 0..1 Mio : noyau, BIOS/UEFI */
+    mark_range(where, heap_start + hsize - where, 1);
     heap_init((void *)heap_start, hsize);
 }
 

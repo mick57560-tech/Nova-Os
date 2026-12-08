@@ -4,7 +4,8 @@
 static volatile u16 *VGA = (volatile u16 *)0xB8000;   /* mémoire texte, ou copie en mode graphique */
 static u16 shadow[25 * 80];
 static int graphic;                                     /* le terminal graphique dessine les lignes « sales » */
-static volatile u32 dirty_rows;
+static volatile u32 dirty_rows, early_rows;
+static void mark(u32 m) { dirty_rows |= m; early_rows |= m; }
 static int cur_row_drawn;
 u8 console_font[256 * 16];                              /* police 8x16 lue dans la carte VGA */
 #define COLS     80
@@ -16,6 +17,7 @@ static int top;                 /* lignes réservées en haut (barre d'état) */
 static u8  color = 0x07;
 
 /* ---------------- port série ---------------- */
+static int serial_ok;
 void serial_init(void) {
     outb(COM1 + 1, 0x00);   /* pas d'interruptions pendant la config */
     outb(COM1 + 3, 0x80);   /* DLAB */
@@ -23,32 +25,38 @@ void serial_init(void) {
     outb(COM1 + 1, 0x00);
     outb(COM1 + 3, 0x03);   /* 8N1 */
     outb(COM1 + 2, 0xC7);   /* FIFO */
+    outb(COM1 + 4, 0x1E);   /* boucle locale : ce qu'on envoie doit revenir */
+    outb(COM1, 0xAE);
+    for (int i = 0; i < 1000 && !(inb(COM1 + 5) & 1); i++) ;
+    serial_ok = inb(COM1 + 5) != 0xFF && inb(COM1) == 0xAE;   /* sinon : pas de port série (PC récent) */
     outb(COM1 + 4, 0x0B);   /* RTS/DSR + OUT2 (IRQ) */
     outb(COM1 + 1, 0x01);   /* interruption « donnée reçue » */
 }
+int serial_present(void) { return serial_ok; }
 void serial_putc(char c) {
+    if (!serial_ok) return;
     for (int i = 0; i < 100000 && !(inb(COM1 + 5) & 0x20); i++) ;
     outb(COM1, (u8)c);
 }
-int  serial_received(void) { return inb(COM1 + 5) & 1; }
+int  serial_received(void) { return serial_ok && (inb(COM1 + 5) & 1); }
 char serial_read(void) { return (char)inb(COM1); }
 
 /* ---------------- VGA ---------------- */
 static void cursor_update(void) {
-    if (graphic) { dirty_rows |= (1u << row) | (1u << cur_row_drawn); cur_row_drawn = row; return; }
+    if (graphic) { mark((1u << row) | (1u << cur_row_drawn)); cur_row_drawn = row; return; }
     u16 pos = (u16)(row * COLS + col);
     outb(0x3D4, 0x0F); outb(0x3D5, pos & 0xFF);
     outb(0x3D4, 0x0E); outb(0x3D5, pos >> 8);
 }
 static void scroll(void) {
     if (row < ROWS) return;
-    dirty_rows |= ~0u;
+    mark(~0u);
     for (int i = top * COLS; i < (ROWS - 1) * COLS; i++) VGA[i] = VGA[i + COLS];
     for (int i = (ROWS - 1) * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
     row = ROWS - 1;
 }
 static void vga_put(u8 ch) {
-    dirty_rows |= 1u << row;
+    mark(1u << row);
     switch (ch) {
     case '\n': col = 0; row++; break;
     case '\r': col = 0; break;
@@ -89,7 +97,31 @@ void console_putc(char c) {
     cursor_update();
     irq_restore(f);
 }
-void console_write(const char *s) { u32 f = irq_save(); while (*s) console_putc(*s++); irq_restore(f); }
+/* ---- console précoce (UEFI) : avant le bureau, on dessine le texte directement dans
+ * l'écran fourni par le micrologiciel ; sur un vrai PC, on voit ainsi où le démarrage s'arrête ---- */
+static const u32 early_rgb[16] = { 0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+                                   0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF };
+static void early_flush(void) {
+    struct bootinfo *bi = boot_uefi();
+    if (!graphic || gfx_on || !bi || !bi->fb || !early_rows) return;
+    u32 rows = early_rows; early_rows = 0;
+    u32 stride = bi->pitch / 4;
+    for (int r = 0; r < ROWS; r++) {
+        if (!(rows & (1u << r))) continue;
+        for (int c = 0; c < COLS; c++) {
+            u16 v = shadow[r * COLS + c];
+            u32 fg = early_rgb[(v >> 8) & 15], bg = early_rgb[(v >> 12) & 15];
+            if (bi->format == 1) { fg = (fg & 0xFF00) | (fg >> 16) | (fg & 0xFF) << 16; bg = (bg & 0xFF00) | (bg >> 16) | (bg & 0xFF) << 16; }
+            const u8 *g = &console_font[(v & 0xFF) * 16];
+            for (int y = 0; y < 16; y++) {
+                volatile u32 *px = (volatile u32 *)bi->fb + (u32)(r * 16 + y) * stride + (u32)c * 8;
+                for (int x = 0; x < 8; x++) px[x] = (g[y] & (0x80 >> x)) ? fg : bg;
+            }
+        }
+    }
+}
+
+void console_write(const char *s) { u32 f = irq_save(); while (*s) console_putc(*s++); early_flush(); irq_restore(f); }
 /* Écrit directement à l'écran sans bouger le curseur (barre d'état) */
 void console_put_at(int x, int y, const char *s, u8 attr) {
     u32 f = irq_save();
@@ -97,13 +129,13 @@ void console_put_at(int x, int y, const char *s, u8 attr) {
         u8 b = (u8)*s; u32 cp = b;
         if (b >= 0xC0) { int n = b >= 0xE0 ? 2 : 1; cp = b & (n == 2 ? 0x0F : 0x1F); while (n-- && (s[1] & 0xC0) == 0x80) cp = (cp << 6) | (*++s & 0x3F); }
         VGA[y * COLS + x++] = (u16)(attr << 8 | to_cp437(cp));
-        dirty_rows |= 1u << y;
+        mark(1u << y);
     }
     irq_restore(f);
 }
 void console_clear(void) {
     for (int i = top * COLS; i < ROWS * COLS; i++) VGA[i] = (u16)(color << 8 | ' ');
-    dirty_rows |= ~0u;
+    mark(~0u);
     row = top; col = 0; cursor_update();
     serial_putc('\033'); serial_putc('['); serial_putc('2'); serial_putc('J');
     serial_putc('\033'); serial_putc('['); serial_putc('H');
@@ -142,10 +174,20 @@ static void font_patch(void) {
     font_access(0);
 }
 void console_init(void) { font_patch(); console_clear(); }
+
+/* UEFI : pas de mode texte VGA ni de police à lire ; on écrit dans la copie,
+ * que le terminal graphique dessinera avec la police intégrée */
+extern const u8 builtin_font[256 * 16];
+void console_init_uefi(void) {
+    for (int i = 0; i < 256 * 16; i++) console_font[i] = builtin_font[i];
+    VGA = shadow; graphic = 1;
+    console_clear();
+    dirty_rows = ~0u;
+}
 void console_reserve_top(int n, u8 attr) {
     u32 f = irq_save();
     for (int i = top * COLS; i < n * COLS; i++) VGA[i] = (u16)(attr << 8 | ' ');
-    dirty_rows |= ~0u;
+    mark(~0u);
     top = n; if (row < top) { row = top; col = 0; }
     cursor_update();
     irq_restore(f);
@@ -153,6 +195,7 @@ void console_reserve_top(int n, u8 attr) {
 
 /* ---- terminal graphique : la console écrit dans une copie que l'on redessine ---- */
 void console_go_graphic(void) {
+    if (graphic) return;                                 /* déjà (démarrage UEFI) */
     u32 f = irq_save();
     for (int i = 0; i < ROWS * COLS; i++) shadow[i] = VGA[i];
     VGA = shadow; graphic = 1; dirty_rows = ~0u;

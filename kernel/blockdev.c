@@ -20,6 +20,17 @@ static int ram_write(struct blkdev *d, u32 lba, u32 c, const void *b) {
     if (lba + c > d->sectors) return -1;
     memcpy((u8 *)d->priv + lba * 512, b, c * 512); return 0;
 }
+struct blkdev *ramdisk_from_memory(const char *name, void *mem, u32 bytes, const char *model) {
+    struct blkdev *d = kmalloc(sizeof *d);
+    if (!d) return NULL;
+    memset(d, 0, sizeof *d);
+    strncpy(d->name, name, sizeof d->name - 1);
+    strncpy(d->model, model, sizeof d->model - 1);
+    d->sectors = bytes / 512; d->read = ram_read; d->write = ram_write; d->priv = mem; d->volatile_ = 1;
+    blkdev_register(d);
+    return d;
+}
+
 struct blkdev *ramdisk_create(const char *name, u32 sectors) {
     struct blkdev *d = kmalloc(sizeof *d);
     void *mem = kmalloc(sectors * 512);

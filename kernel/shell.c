@@ -90,6 +90,9 @@ static void c_info(int a, char **v) {
     kprintf("  Processeur : %s (%s)\n", brand, vendor);
     kprintf("  Mémoire    : %u Mio utilisable, %u Kio libres\n", mem_total_kb() / 1024, mem_free_frames() * 4);
     kprintf("  Clavier    : %s\n", keyboard_layout_fr() ? "AZERTY (fr)" : "QWERTY (us)");
+    struct bootinfo *bi = boot_uefi();
+    if (bi) kprintf("  Démarrage  : UEFI (%s), écran %ux%u\n", bi->vendor, bi->width, bi->height);
+    else kprintf("  Démarrage  : BIOS (secteur d'amorçage maison)\n");
     kprintf("  Allumé     : %uh %02um %02us\n", s / 3600, (s / 60) % 60, s % 60);
 }
 static void c_mem(int a, char **v) {
