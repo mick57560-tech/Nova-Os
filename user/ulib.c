@@ -117,3 +117,20 @@ int canvas_text(struct canvas *c, int x, int y, const char *s, u32 fg, u32 bg) {
     return x - x0;
 }
 u8 cp437_char(u32 cp) { return cp437_from_unicode(cp); }
+
+/* ---- réseau ---- */
+int resolve(const char *name, u32 *ip)          { return syscall3(16, (u32)name, (u32)ip, 0); }
+int tcp_connect(u32 ip, int port)               { return syscall3(17, ip, (u32)port, 0); }
+int tcp_send(int s, const void *b, u32 n)       { return syscall3(18, (u32)s, (u32)b, n); }
+int tcp_recv(int s, void *b, u32 n)             { return syscall3(19, (u32)s, (u32)b, n); }
+int tcp_close(int s)                            { return syscall3(20, (u32)s, 0, 0); }
+const char *net_error(int e) {
+    switch (e) {
+    case -101: return "délai dépassé";             case -102: return "machine injoignable";
+    case -103: return "réseau non configuré";      case -104: return "nom invalide";
+    case -106: return "le serveur DNS ne répond pas"; case -107: return "nom inconnu";
+    case -108: return "connexion refusée";         case -109: return "connexion coupée";
+    case -110: return "plus de connexion libre";   case -15: return "connexion invalide";
+    }
+    return strerror(e);
+}

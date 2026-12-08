@@ -115,7 +115,8 @@ static int ustr(u32 p, char *out, u32 max) {
 /* ---------------- appels système ---------------- */
 enum { SYS_EXIT, SYS_WRITE, SYS_READ, SYS_OPEN, SYS_CLOSE, SYS_SLEEP, SYS_GETPID,
        SYS_UPTIME, SYS_TIME, SYS_SBRK, SYS_UNLINK, SYS_MKDIR,
-       SYS_WIN_CREATE, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_FONT, SYS_COUNT };
+       SYS_WIN_CREATE, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_FONT,
+       SYS_RESOLVE, SYS_TCP_CONNECT, SYS_TCP_SEND, SYS_TCP_RECV, SYS_TCP_CLOSE, SYS_COUNT };
 
 #define O_READ 1
 #define O_WRITE 2
@@ -223,6 +224,18 @@ static int sys_win_event(u32 id, u32 uev) {
     return r;
 }
 
+/* ---------------- réseau ---------------- */
+/* erreurs réseau renvoyées aux programmes décalées de -100 (-101 = délai...) ; -15 = mauvais descripteur */
+static int neterr(int r) { return r < 0 && r != -15 ? r - 100 : r; }
+static int sys_resolve(u32 uname, u32 uout) {
+    char name[128]; int r = ustr(uname, name, sizeof name);
+    if (r) return r;
+    if (!uok(uout, 4, 1)) return E_FAULT;
+    u32 ip; r = net_resolve(name, &ip);
+    if (!r) *(u32 *)uout = ip;
+    return r ? r - 100 : 0;                         /* erreurs réseau : -101.. pour les distinguer */
+}
+
 struct regs *syscall_dispatch(struct regs *r) {
     u32 a = r->ebx, b = r->ecx, c = r->edx;
     int ret;
@@ -242,6 +255,11 @@ struct regs *syscall_dispatch(struct regs *r) {
     case SYS_WIN_CREATE: ret = sys_win_create(a, b, c); break;
     case SYS_WIN_BLIT:   ret = sys_win_blit(a, b); break;
     case SYS_WIN_EVENT:  ret = sys_win_event(a, b); break;
+    case SYS_RESOLVE:     ret = sys_resolve(a, b); break;
+    case SYS_TCP_CONNECT: { int s = tcp_connect(a, (u16)b, task_current_id()); ret = s < 0 ? s - 100 : s; break; }
+    case SYS_TCP_SEND:    ret = uok(b, c, 0) ? neterr(tcp_send((int)a, (const void *)b, c, task_current_id())) : E_FAULT; break;
+    case SYS_TCP_RECV:    ret = uok(b, c, 1) ? neterr(tcp_recv((int)a, (void *)b, c, 15000, task_current_id())) : E_FAULT; break;
+    case SYS_TCP_CLOSE:   ret = tcp_close((int)a, task_current_id()); break;
     case SYS_FONT: {                                   /* copie la police 8x16 (4096 octets) */
         extern u8 console_font[256 * 16];
         if (!uok(a, sizeof console_font, 1)) { ret = E_FAULT; break; }

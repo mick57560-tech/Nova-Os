@@ -367,8 +367,8 @@ static void c_ps(int a, char **v) {
     u32 total = timer_ticks(); if (!total) total = 1;
     kprintf("  PID  NOM              TYPE         ÉTAT       CPU\n");
     for (int i = 0; i < n; i++)
-        kprintf("  %3d  %-16s %-12s %-10s %3u%%\n", t[i].id, t[i].name, t[i].user ? "programme" : "noyau",
-                state_name(t[i].state), t[i].cpu_ticks * 100 / total);
+        kprintf("  %3d  %s%*s %-12s %-10s %3u%%\n", t[i].id, t[i].name, 16 - utf8_len(t[i].name), "",
+                t[i].user ? "programme" : "noyau", state_name(t[i].state), t[i].cpu_ticks * 100 / total);
     kprintf("%d tâche(s), tâche courante : %d\n", n, task_current_id());
 }
 
@@ -450,6 +450,48 @@ static void c_souris(int a, char **v) {
     wm_mouse_set(atoi(v[1]), atoi(v[2]), a > 3 ? atoi(v[3]) : 0);
 }
 
+/* ---------------- réseau ---------------- */
+static void c_ip(int a, char **v) {
+    if (!net.driver[0]) { kprintf("Pas de carte réseau.\n"); return; }
+    if (a >= 3 && !strcmp(v[1], "dns")) {                 /* ip dns <serveur[:port]> */
+        u32 ip; if (ip_parse(v[2], &ip)) { kprintf("ip : adresse invalide\n"); return; }
+        const char *c = strchr(v[2], ':'); net.dns = ip; net.dns_port = c ? (u16)atoi(c + 1) : 53;
+        kprintf("Serveur DNS : %s\n", v[2]); return;
+    }
+    char ip[16], gw[16], dns[16], mask[16];
+    ip_fmt(net.ip, ip); ip_fmt(net.gw, gw); ip_fmt(net.dns, dns); ip_fmt(net.mask, mask);
+    kprintf("Carte %s, adresse physique %02x:%02x:%02x:%02x:%02x:%02x, lien %s\n", net.driver, net.mac[0], net.mac[1],
+            net.mac[2], net.mac[3], net.mac[4], net.mac[5], e1000_link_up() ? "actif" : "absent");
+    if (!net.up) { kprintf("Non configurée (pas de réponse DHCP).\n"); return; }
+    kprintf("  Adresse IP : %s / %s (DHCP)\n  Passerelle : %s\n  DNS        : %s port %u\n", ip, mask, gw, dns, net.dns_port);
+    kprintf("  Paquets    : %u reçus (%u octets), %u envoyés (%u octets), %u pings répondus\n",
+            net.rx, net.rx_bytes, net.tx, net.tx_bytes, net.pings_answered);
+}
+static void c_ping(int a, char **v) {
+    if (a < 2) { kprintf("usage : ping <machine> [nombre]\n"); return; }
+    u32 ip; int r = net_resolve(v[1], &ip);
+    if (r) { kprintf("ping : %s : %s\n", v[1], net_strerror(r)); return; }
+    char s[16]; ip_fmt(ip, s);
+    int n = a > 2 ? atoi(v[2]) : 4, ok_ = 0; u32 total = 0;
+    kprintf("PING %s (%s)\n", v[1], s);
+    for (int i = 1; i <= n; i++) {
+        u32 rtt; r = net_ping(ip, (u16)i, 1000, &rtt);
+        if (!r) { kprintf("  réponse de %s : séquence %d, temps %u ms\n", s, i, rtt); ok_++; total += rtt; }
+        else kprintf("  séquence %d : %s\n", i, net_strerror(r));
+        if (task_should_die()) break;
+        if (i < n) sleep_ms(300);
+    }
+    kprintf("%d envoyé(s), %d reçu(s), %d%% perdus", n, ok_, n ? (n - ok_) * 100 / n : 0);
+    if (ok_) kprintf(", moyenne %u ms", total / (u32)ok_);
+    kprintf("\n");
+}
+static void c_dns(int a, char **v) {
+    if (a < 2) { kprintf("usage : dns <nom>\n"); return; }
+    u32 ip; int r = net_resolve(v[1], &ip);
+    if (r) { kprintf("dns : %s : %s\n", v[1], net_strerror(r)); return; }
+    char s[16]; ip_fmt(ip, s); kprintf("%s -> %s\n", v[1], s);
+}
+
 static void c_redemarrer(int a, char **v) { (void)a; (void)v; kprintf("Redémarrage...\n"); sys_reboot(); }
 static void c_eteindre(int a, char **v) { (void)a; (void)v; kprintf("Au revoir !\n"); sys_poweroff(); }
 
@@ -490,6 +532,9 @@ static const struct cmd cmds[] = {
     { "fenetres",   "",               "liste les fenêtres",                 c_fenetres },
     { "souris",     "<x> <y> [b]",    "déplace la souris (tests)",          c_souris },
     { "pci",        "",               "liste les périphériques PCI",        c_pci },
+    { "ip",         "[dns <srv>]",    "configuration réseau",               c_ip },
+    { "ping",       "<machine> [n]",  "teste une machine du réseau",        c_ping },
+    { "dns",        "<nom>",          "trouve l'adresse IP d'un nom",       c_dns },
     { "redemarrer", "",               "redémarre la machine",               c_redemarrer },
     { "eteindre",   "",               "éteint la machine",                  c_eteindre },
     { 0, 0, 0, 0 }

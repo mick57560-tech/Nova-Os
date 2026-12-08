@@ -153,7 +153,7 @@ def t_base(image, capture):
     try:
         boot = vm.boot()
         check("démarrage jusqu'au shell", "Tapez « aide »" in boot, boot)
-        check("12 sous-systèmes initialisés", boot.count("[ OK ]") == 12, boot)
+        check("14 sous-systèmes initialisés (dont réseau)", boot.count("[ OK ]") == 14, boot)
         check("sans disque : repli sur un disque en mémoire", "disque en mémoire (volatil)" in boot, boot)
 
         out = vm.cmd("test", 20)
@@ -173,13 +173,13 @@ def t_base(image, capture):
         check("effacement arrière UTF-8", out.endswith("xok\n"), out)
 
         out = vm.cmd("ps")
-        check("ps : shell + repos (+ bureau en graphique)", "shell" in out and "repos" in out and "3 tâche(s)" in out, out)
+        check("ps : shell, repos, bureau, réseau", "shell" in out and "repos" in out and "4 tâche(s)" in out, out)
         out = vm.cmd("lancer premiers") + vm.cmd("lancer compteur") + vm.cmd("lancer horloge")
         check("lancer 3 programmes", out.count("lancé") == 3, out)
         vm.cmd("attendre 1500")
         out = vm.cmd("ps")
         m = re.search(r"(\d+)  premiers\s+noyau\s+prête\s+(\d+)%", out)
-        check("ps : 6 tâches, « premiers » consomme le CPU", "6 tâche(s)" in out and m and int(m.group(2)) > 10, out)
+        check("ps : 7 tâches, « premiers » consomme le CPU", "7 tâche(s)" in out and m and int(m.group(2)) > 10, out)
         check("le shell reste réactif pendant le calcul", vm.cmd("calc 2 + 2").strip() == "4")
         if capture:
             vm.cmd("aide")
@@ -189,7 +189,7 @@ def t_base(image, capture):
         out = vm.cmd(f"tuer {m.group(1) if m else 99}") + vm.cmd("tuer 0")
         check("tuer une tâche / shell protégé", "arrêtée" in out and "protégée" in out, out)
         out = vm.cmd("ps")
-        check("ps : 5 tâches après tuer", "5 tâche(s)" in out and "premiers" not in out, out)
+        check("ps : 6 tâches après tuer", "6 tâche(s)" in out and "premiers" not in out, out)
     finally:
         vm.close()
 
@@ -343,7 +343,7 @@ def t_programs(image, tmpdir, capture):
         check("bonjour : programme chargé depuis /bin, arguments reçus",
               "espace utilisateur" in out and "[bonjour] [un] [deux]" in out and "0x4000" in out, out)
         out = vm.cmd("securite", 15)
-        check("securite : 10/10 abus d'appels système refusés", "10/10 tentatives refusées" in out and "ACCEPTÉ" not in out, out)
+        check("securite : 12/12 abus d'appels système refusés", "12/12 tentatives refusées" in out and "ACCEPTÉ" not in out, out)
 
         crashes = [("nul", "Défaut de page", "pointeur NULL"), ("noyau", "Défaut de page", "écriture à 0x00010000 (mémoire du noyau"),
                    ("ecran", "Défaut de page", "mémoire du noyau"), ("code", "Défaut de page", "accès interdit"),
@@ -530,7 +530,7 @@ def t_graphics(image, tmpdir, capture):
         vm.cmd("clavier fr")
 
         out = vm.cmd("securite", 15)
-        check("securite (mode graphique) : 10/10, dont dessiner chez un autre", "10/10" in out, out)
+        check("securite (mode graphique) : 12/12, dont dessiner chez un autre", "12/12" in out, out)
         for t in ("Horloge", "Moniteur système"):
             ws = vm.windows()
             if t in ws:
@@ -554,6 +554,73 @@ def t_graphics(image, tmpdir, capture):
         vm.close()
 
 
+def heap_used(vm):
+    m = re.search(r"Tas noyau\s+: (\d+) o utilisés", vm.cmd("mem"))
+    return int(m.group(1)) if m else -1
+
+
+def t_network(image, tmpdir, capture):
+    section("Réseau : e1000, DHCP, ARP, ping, DNS, TCP, wget")
+    from net_servers import start_http, start_dns
+    www = os.path.join(tmpdir, "www"); os.makedirs(www, exist_ok=True)
+    data = bytes((i * 31 + 7) % 256 for i in range(300_000))
+    open(os.path.join(www, "gros.bin"), "wb").write(data)
+    open(os.path.join(www, "index.html"), "w").write("<h1>Bonjour Hermès !</h1>\n")
+    srv, hport = start_http(www)
+    dsock, dport, queries = start_dns({"serveur.test": "10.0.2.2"})
+    closed = socket.socket(); closed.bind(("127.0.0.1", 0)); cport = closed.getsockname()[1]; closed.close()
+    disk = os.path.join(tmpdir, "reseau.img")
+    make_disk(disk, "reseau")
+    vm = VM(image, disk)
+    try:
+        boot = vm.boot()
+        check("carte e1000 détectée sur le bus PCI", "réseau : carte e1000 52:54:00:12:34:56" in boot, boot[-400:])
+        check("DHCP : adresse 10.0.2.15 obtenue automatiquement", "adresse IP 10.0.2.15 obtenue par DHCP" in boot, boot[-400:])
+        out = vm.cmd("ip")
+        check("ip : passerelle et DNS reçus par DHCP", "Passerelle : 10.0.2.2" in out and "DNS        : 10.0.2.3" in out and "lien actif" in out, out)
+        out = vm.cmd("ping 10.0.2.2 3", 20)
+        check("ping : 3 réponses de la passerelle (ARP + ICMP)", "3 envoyé(s), 3 reçu(s), 0% perdus" in out, out)
+        out = vm.cmd("ping 10.0.2.99 1", 20)
+        check("ping : machine absente signalée (pas de réponse ARP)", "injoignable" in out, out)
+        vm.cmd(f"ip dns 10.0.2.2:{dport}")
+        out = vm.cmd("dns serveur.test", 10) + vm.cmd("dns absent.test", 10)
+        check("DNS : nom résolu par le client DNS d'Hermès", "serveur.test -> 10.0.2.2" in out and "absent.test : nom inconnu" in out
+              and "serveur.test" in queries, out)
+        out = vm.cmd(f"wget http://serveur.test:{hport}/index.html -", 30)
+        check("wget (programme isolé) : page web lue via DNS + TCP + HTTP", "HTTP/1.0 200 OK" in out and "<h1>Bonjour Hermès !</h1>" in out, out)
+        out = vm.cmd(f"wget http://10.0.2.2:{hport}/gros.bin /gros.bin", 90)
+        check("wget : fichier de 300 Ko reçu et écrit sur le disque", "300000 octets reçus" in out, out)
+        out = vm.cmd(f"wget http://10.0.2.2:{cport}/", 30)
+        check("TCP : port fermé -> « connexion refusée »", "connexion refusée" in out, out)
+        out = vm.cmd("wget https://10.0.2.2/", 10)
+        check("wget : https refusé proprement (pas de TLS)", "https n'est pas géré" in out, out)
+        # fuite ? le cache disque grandit au premier passage : on compare deux passages identiques
+        series = [f"wget http://10.0.2.2:{hport}/gros.bin /gros2.bin", f"wget http://10.0.2.2:{cport}/", "rm /gros2.bin"]
+        for c in series: vm.cmd(c, 90)
+        heap0 = heap_used(vm)
+        for c in series: vm.cmd(c, 90)
+        time.sleep(0.3)
+        heap1 = heap_used(vm)
+        check(f"aucune fuite : tas noyau stable sur 2 séries de connexions ({heap0} -> {heap1} octets)", heap0 == heap1 > 0, (heap0, heap1))
+        out = vm.cmd("securite", 20)
+        check("securite : abus des appels réseau refusés (12/12)", "12/12" in out, out)
+        out = vm.cmd("ip")
+        check("compteurs de paquets cohérents", re.search(r"(\d+) reçus .* (\d+) envoyés", out) is not None, out)
+        if capture:
+            vm.cmd(f"wget http://10.0.2.2:{hport}/index.html /page.html", 30)
+            vm.cmd("editeur /page.html &"); time.sleep(1.5)
+            vm.screenshot(os.path.join(capture, "reseau.png"))
+        vm.shutdown()
+    finally:
+        vm.close()
+        srv.shutdown(); dsock.close()
+    fs = hmfs.HMFS(disk)
+    got = fs.read(fs.inode(fs.lookup("/gros.bin")))
+    errors, _, _ = fs.verify()
+    check("fichier téléchargé identique octet pour octet (relu par le PC), disque cohérent", got == data and not errors, (len(got), errors))
+    fs.f.close()
+
+
 def main():
     image = sys.argv[1] if len(sys.argv) > 1 else "build/hermes.img"
     capture = sys.argv[sys.argv.index("--capture") + 1] if "--capture" in sys.argv else None
@@ -563,6 +630,7 @@ def main():
         run(t_disk, image, tmpdir, capture)
         run(t_programs, image, tmpdir, capture)
         run(t_graphics, image, tmpdir, capture)
+        run(t_network, image, tmpdir, capture)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
     ok = sum(results)

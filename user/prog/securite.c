@@ -22,6 +22,8 @@ int main(void) {
     check("appel système inexistant", syscall3(999, 0, 0, 0) < 0);
     u32 px[4] = { 0 }; struct canvas c = { px, 2, 2 };
     check("dessiner dans la fenêtre d'un autre (le terminal)", win_blit(1, &c, 0, 0, 2, 2) < 0);
+    check("écrire sur la connexion réseau d'un autre programme", tcp_send(0, "x", 1) < 0 && tcp_send(3, "x", 1) < 0);
+    check("résoudre un nom rangé dans la mémoire du noyau", resolve((const char *)0x10000, (u32 *)buf) < 0);
     (void)buf;
     printf("securite : %d/%d tentatives refusées\n", ok, total);
     return ok == total ? 0 : 1;

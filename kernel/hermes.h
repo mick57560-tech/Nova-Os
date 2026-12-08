@@ -14,7 +14,7 @@ typedef int                bool;
 #define false 0
 #define NULL  ((void *)0)
 
-#define HERMES_VERSION "0.5.0"
+#define HERMES_VERSION "0.6.0"
 
 /* ---- ports d'E/S ---- */
 static inline void outb(u16 p, u8 v)  { __asm__ volatile("outb %0,%1" :: "a"(v), "Nd"(p)); }
@@ -218,6 +218,36 @@ int  task_list(struct task *out, int max);
 u32  pci_read(int bus, int dev, int fn, int off);
 int  pci_find(u16 vendor, u16 device, int *b, int *d, int *f);
 void pci_list(void);
+void pci_write(int bus, int dev, int fn, int off, u32 val);
+
+/* ---- réseau ---- */
+struct netif {
+    u8 mac[6]; u32 ip, mask, gw, dns, dhcp; u16 dns_port; int up, dhcp_failed;
+    u32 rx, tx, rx_bytes, tx_bytes, pings_answered; char driver[16];
+};
+extern struct netif net;
+int  e1000_init(u8 mac[6]);
+int  e1000_send(const void *frame, u32 len);
+int  e1000_recv(void *buf);
+int  e1000_link_up(void);
+const char *e1000_model(void);
+int  net_init(void);
+void net_frame(const u8 *f, u32 n);
+u16  net_checksum(const void *data, u32 len, u32 sum);
+int  ip_send(u32 dst, u8 proto, const void *payload, u32 len);
+int  ip_parse(const char *s, u32 *ip);
+void ip_fmt(u32 ip, char *buf16);
+int  net_ping(u32 ip, u16 seq, u32 timeout_ms, u32 *rtt_ms);
+int  net_resolve(const char *name, u32 *ip);
+const char *net_strerror(int e);
+void tcp_input(u32 src, u32 dst, const u8 *p, u32 len);
+void tcp_tick(void);
+int  tcp_connect(u32 ip, u16 port, int owner);
+int  tcp_send(int s, const void *buf, u32 n, int owner);
+int  tcp_recv(int s, void *buf, u32 n, u32 timeout_ms, int owner);
+int  tcp_close(int s, int owner);
+void tcp_abort_owned(int pid);
+int  tcp_count(void);
 
 /* ---- graphisme ---- */
 #define GFX_TRANSPARENT 0xFF000000u

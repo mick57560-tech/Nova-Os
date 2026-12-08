@@ -46,6 +46,14 @@ int  canvas_text(struct canvas *c, int x, int y, const char *utf8, u32 fg, u32 b
 u32  utf8_decode(const char **s);
 u8   cp437_char(u32 unicode);                           /* caractère de la police */                        /* lit un caractère, avance le pointeur */
 
+/* réseau (TCP) ; erreurs : voir net_error() */
+int  resolve(const char *name, u32 *ip);                   /* nom ou « a.b.c.d » -> adresse */
+int  tcp_connect(u32 ip, int port);                         /* identifiant de connexion, ou < 0 */
+int  tcp_send(int s, const void *buf, u32 n);
+int  tcp_recv(int s, void *buf, u32 n);                     /* 0 = fin de connexion */
+int  tcp_close(int s);
+const char *net_error(int e);
+
 /* bibliothèque */
 void  *memset(void *d, int c, size_t n);
 void  *memcpy(void *d, const void *s, size_t n);

@@ -139,7 +139,7 @@ void task_exit(void) {
 
 /* Fin du processus courant depuis une interruption (exit, faute, arrêt demandé) */
 struct regs *task_exit_current(struct regs *r, int code) {
-    if (tasks[cur].user) wm_destroy_owned(tasks[cur].id);
+    if (tasks[cur].user) { wm_destroy_owned(tasks[cur].id); tcp_abort_owned(tasks[cur].id); }
     tasks[cur].exit_code = code;
     tasks[cur].state = T_DEAD;
     if (tasks[cur].id == fg_pid) fg_pid = -1;

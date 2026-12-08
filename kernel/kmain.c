@@ -57,6 +57,15 @@ void kmain(void) {
         ok("souris PS/2 et gestionnaire de fenêtres");
     } else kprintf("  [ -- ] graphisme : pas de carte compatible, mode texte\n");
     sti();
+    if (net_init() == 0) {
+        for (int i = 0; i < 300 && !net.up && !net.dhcp_failed; i++) sleep_ms(10);   /* DHCP : 3 s max */
+        char b[96], ip[16];
+        snprintf(b, sizeof b, "réseau : carte %s %02x:%02x:%02x:%02x:%02x:%02x", net.driver,
+                 net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5]);
+        ok(b);
+        if (net.up) { ip_fmt(net.ip, ip); snprintf(b, sizeof b, "adresse IP %s obtenue par DHCP", ip); ok(b); }
+        else kprintf("  [ -- ] pas de réponse DHCP : réseau non configuré\n");
+    } else kprintf("  [ -- ] réseau : pas de carte compatible\n");
     kprintf("\nTapez « aide » pour commencer.\n\n");
     shell_run();
 }

@@ -1,12 +1,12 @@
 # Hermès OS
 
 Un système d'exploitation **écrit de zéro** pour PC x86 : chargeur d'amorçage,
-noyau, pilotes, système de fichiers, shell, programmes isolés et bureau graphique. **Aucun** Linux, Android,
+noyau, pilotes, système de fichiers, shell, programmes isolés, bureau graphique et réseau. **Aucun** Linux, Android,
 Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 
 ![Bureau](docs/bureau.png)
 
-## Ce qui fonctionne (v0.5.0)
+## Ce qui fonctionne (v0.6.0)
 
 | Composant | Fichier | Détail |
 |---|---|---|
@@ -25,6 +25,7 @@ Google OS, GRUB ni libc : chaque octet de l'image vient de ce dépôt.
 | Graphisme | `kernel/gfx.c`, `kernel/pci.c` | 1024×768 32 bits (contrôleur VBE Bochs/QEMU trouvé par le bus PCI), repli en mode texte |
 | Souris | `kernel/mouse.c` | PS/2, paquets de 3 octets, resynchronisation |
 | Bureau | `kernel/wm.c`, `kernel/apps.c` | Fenêtres (premier plan, glisser, fermer), barre du haut, terminal graphique, horloge, moniteur |
+| Réseau | `kernel/e1000.c`, `kernel/net.c`, `kernel/tcp.c` | Carte Intel e1000, Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP |
 | Shell | `kernel/shell.c` | 35 commandes en français, lance les programmes de `/bin` (`&` = arrière-plan), Ctrl+C |
 
 ## HermèsFS, le système de fichiers
@@ -68,6 +69,25 @@ Hermès passe en 1024×768 et affiche un bureau :
 
 Sinon, Hermès reste en mode texte comme avant.
 
+## Réseau
+
+Pilote de carte Intel e1000 (celle de QEMU, de VirtualBox et de nombreux PC)
+et pile réseau écrite de zéro : Ethernet, ARP, IPv4, ICMP, UDP, **DHCP**
+(adresse automatique au démarrage), **DNS** et **TCP**.
+
+```
+hermès:/> ip                          # configuration obtenue par DHCP
+hermès:/> ping 10.0.2.2               # la passerelle
+hermès:/> dns exemple.fr              # nom -> adresse
+hermès:/> wget http://10.0.2.2:8000/fichier.zip
+```
+
+`wget` est un programme isolé : il passe par 5 appels système (résoudre un
+nom, ouvrir / envoyer / recevoir / fermer une connexion TCP). Le HTTPS
+(chiffrement TLS) n'est pas géré.
+
+![Réseau et éditeur](docs/reseau.png)
+
 ## Programmes isolés
 
 Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
@@ -90,10 +110,12 @@ Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
 | `fichiers` | écrit/relit un fichier et utilise le tas |
 | `isole` | prouve que deux programmes ne partagent pas leur mémoire |
 | `boucle` | calcule à l'infini (essayez `boucle &`, `ps`, `tuer`) |
-| `securite` | tente 10 abus d'appels système : tous doivent être refusés |
+| `securite` | tente 12 abus d'appels système : tous doivent être refusés |
 | `plante <mode>` | 8 façons de planter (`nul`, `noyau`, `code`, `port`...) |
 | `dessin` | dessin à la souris : palette, gomme, « e » pour effacer (graphique) |
 | `fractale` | ensemble de Mandelbrot en virgule fixe, clic = zoom (graphique) |
+| `editeur [fichier]` | éditeur de texte : flèches, clic, Ctrl+S enregistrer, Ctrl+Q quitter (graphique) |
+| `wget <url> [fichier\|-]` | téléchargement HTTP vers le disque ou l'écran |
 
 ![Programmes](docs/programmes.png)
 
@@ -107,7 +129,7 @@ Prérequis : `gcc` (avec `-m32`), `nasm`, `binutils`, `make`, `python3`, `qemu-s
 ```bash
 make            # produit build/hermes.img (~50 Ko)
 make run        # installe les programmes et lance QEMU avec le disque disque.img
-make test       # 90 tests de bout en bout automatisés
+make test       # 108 tests de bout en bout automatisés
 ```
 
 Sur une vraie machine (BIOS / mode Legacy) : `dd if=build/hermes.img of=/dev/sdX`
@@ -120,6 +142,7 @@ sur une clé USB (⚠ efface la clé). Le disque de données doit être un disqu
 - **Fichiers** : `ls`, `cat`, `ecrire`, `ajouter`, `rm`, `mkdir`, `cd`, `pwd`, `mv`, `cp`, `arbre`
 - **Disques** : `disques`, `df`, `formater <disque> [nom]`, `monter <disque>`
 - **Processus** : `ps`, `tuer <pid>`, `lancer horloge|compteur|premiers` (tâches noyau), tout programme de `/bin` (avec `&` en arrière-plan)
+- **Réseau** : `ip`, `ping <machine>`, `dns <nom>`
 - **Graphisme** : `ouvrir horloge|moniteur`, `fenetres`, `souris`, `pci`
 - **Divers** : `echo`, `calc`, `attendre`, `panique`, `nul`
 
@@ -129,7 +152,9 @@ sur une clé USB (⚠ efface la clé). Le disque de données doit être un disqu
 
 `make test` démarre Hermès dans QEMU et le pilote par le port série :
 noyau, shell, processus, exceptions, le disque, puis le bureau avec la vraie souris
-et le vrai clavier (glisser une fenêtre, dessiner un trait et vérifier ses pixels à l'écran...). Il prépare un disque depuis le PC,
+et le vrai clavier (glisser une fenêtre, dessiner un trait et vérifier ses pixels à l'écran...),
+l'éditeur, et enfin le réseau contre un serveur web et un faux serveur DNS lancés sur le PC
+(`tests/net_servers.py`) : le fichier téléchargé est relu par le PC octet par octet. Il prépare un disque depuis le PC,
 fait travailler Hermès dessus, **l'éteint, le redémarre**, vérifie que tout est
 toujours là, et fait enfin contrôler le disque par `tools/hmfs.py`.
 

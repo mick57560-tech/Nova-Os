@@ -45,3 +45,8 @@ void pci_list(void) {
             }
     kprintf("%d périphérique(s) PCI\n", n);
 }
+
+void pci_write(int bus, int dev, int fn, int off, u32 val) {
+    outl(0xCF8, 0x80000000u | (u32)bus << 16 | (u32)dev << 11 | (u32)fn << 8 | (u32)(off & 0xFC));
+    outl(0xCFC, val);
+}
