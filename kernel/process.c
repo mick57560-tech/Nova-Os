@@ -115,7 +115,7 @@ static int ustr(u32 p, char *out, u32 max) {
 /* ---------------- appels système ---------------- */
 enum { SYS_EXIT, SYS_WRITE, SYS_READ, SYS_OPEN, SYS_CLOSE, SYS_SLEEP, SYS_GETPID,
        SYS_UPTIME, SYS_TIME, SYS_SBRK, SYS_UNLINK, SYS_MKDIR,
-       SYS_WIN_CREATE, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_COUNT };
+       SYS_WIN_CREATE, SYS_WIN_BLIT, SYS_WIN_EVENT, SYS_FONT, SYS_COUNT };
 
 #define O_READ 1
 #define O_WRITE 2
@@ -242,6 +242,10 @@ struct regs *syscall_dispatch(struct regs *r) {
     case SYS_WIN_CREATE: ret = sys_win_create(a, b, c); break;
     case SYS_WIN_BLIT:   ret = sys_win_blit(a, b); break;
     case SYS_WIN_EVENT:  ret = sys_win_event(a, b); break;
+    case SYS_FONT: {                                   /* copie la police 8x16 (4096 octets) */
+        extern u8 console_font[256 * 16];
+        if (!uok(a, sizeof console_font, 1)) { ret = E_FAULT; break; }
+        memcpy((void *)a, console_font, sizeof console_font); ret = 0; break; }
     default:         ret = -11;
     }
     r->eax = (u32)ret;

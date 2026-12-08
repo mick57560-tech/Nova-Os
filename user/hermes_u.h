@@ -2,7 +2,7 @@
 #ifndef HERMES_U_H
 #define HERMES_U_H
 
-typedef unsigned char u8; typedef unsigned int u32; typedef int i32;
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef int i32;
 typedef unsigned long long u64; typedef unsigned int size_t;
 #define NULL ((void *)0)
 typedef __builtin_va_list va_list;
@@ -40,6 +40,11 @@ int  win_blit(int win, const struct canvas *c, int x, int y, int w, int h);  /* 
 int  win_event(int win, struct event *e);                   /* 1 = événement, 0 = rien */
 void canvas_fill(struct canvas *c, int x, int y, int w, int h, u32 color);
 void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, u32 color, int thick);
+#define TRANSPARENT 0xFF000000u
+void canvas_char(struct canvas *c, int x, int y, u8 cp437, u32 fg, u32 bg);   /* police système 8x16 */
+int  canvas_text(struct canvas *c, int x, int y, const char *utf8, u32 fg, u32 bg);
+u32  utf8_decode(const char **s);
+u8   cp437_char(u32 unicode);                           /* caractère de la police */                        /* lit un caractère, avance le pointeur */
 
 /* bibliothèque */
 void  *memset(void *d, int c, size_t n);

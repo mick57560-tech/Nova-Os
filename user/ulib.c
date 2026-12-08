@@ -1,5 +1,6 @@
 /* Hermès OS - bibliothèque des programmes : appels système (int 0x80) et utilitaires */
 #include "hermes_u.h"
+#include "../kernel/cp437.h"
 
 int syscall3(int n, u32 a, u32 b, u32 c) {
     int r;
@@ -85,3 +86,34 @@ void canvas_line(struct canvas *c, int x0, int y0, int x1, int y1, u32 color, in
         if (e2 <= dx) { err += dx; y0 += sy; }
     }
 }
+
+/* ---- texte : police demandée au noyau une fois ---- */
+static u8 font[4096]; static int font_ok;
+u32 utf8_decode(const char **s) {
+    const u8 *p = (const u8 *)*s; u32 cp = *p++;
+    if (cp >= 0xC0) {
+        int n = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : 1;
+        cp &= n == 3 ? 0x07 : n == 2 ? 0x0F : 0x1F;
+        while (n-- && (*p & 0xC0) == 0x80) cp = (cp << 6) | (*p++ & 0x3F);
+    }
+    *s = (const char *)p;
+    return cp;
+}
+void canvas_char(struct canvas *c, int x, int y, u8 ch, u32 fg, u32 bg) {
+    if (!font_ok) { font_ok = syscall3(15, (u32)font, 0, 0) == 0 ? 1 : -1; }
+    for (int r = 0; r < 16; r++) {
+        if (y + r < 0 || y + r >= c->h) continue;
+        u8 bits = font_ok > 0 ? font[ch * 16 + r] : (r > 2 && r < 13 && ch != ' ' ? 0x7E : 0);
+        for (int i = 0; i < 8; i++) {
+            if (x + i < 0 || x + i >= c->w) continue;
+            if (bits & (0x80 >> i)) c->px[(y + r) * c->w + x + i] = fg;
+            else if (bg != TRANSPARENT) c->px[(y + r) * c->w + x + i] = bg;
+        }
+    }
+}
+int canvas_text(struct canvas *c, int x, int y, const char *s, u32 fg, u32 bg) {
+    int x0 = x;
+    while (*s) { canvas_char(c, x, y, cp437_from_unicode(utf8_decode(&s)), fg, bg); x += 8; }
+    return x - x0;
+}
+u8 cp437_char(u32 cp) { return cp437_from_unicode(cp); }

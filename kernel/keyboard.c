@@ -68,9 +68,9 @@ static void kbd_irq(struct regs *r) {
     }
     if (rel) return;
     if (was_ext) {                                   /* flèches -> séquences ANSI */
-        if (k == 0x48) push_str("\033[A"); else if (k == 0x50) push_str("\033[B");
-        else if (k == 0x4B) push_str("\033[D"); else if (k == 0x4D) push_str("\033[C");
-        else if (k == 0x1C) input_push('\n');
+        const char *seq = k == 0x48 ? "\033[A" : k == 0x50 ? "\033[B" : k == 0x4B ? "\033[D"
+                        : k == 0x4D ? "\033[C" : k == 0x1C ? "\n" : NULL;
+        if (seq && !wm_key(seq)) push_str(seq);     /* comme les autres touches : fenêtre active d'abord */
         return;
     }
     if (k == 0x56 && layout_fr) { input_push(shift ? '>' : '<'); return; }
@@ -84,8 +84,9 @@ static void kbd_irq(struct regs *r) {
         s = (up ? (layout_fr ? fr_s : us_s) : (layout_fr ? fr_n : us_n))[k];
     }
     if (!s) return;
-    if (wm_key(s)) return;
-    if (ctrl && s[1] == 0 && ((s[0] | 0x20) >= 'a' && (s[0] | 0x20) <= 'z')) { input_push((char)((s[0] | 0x20) - 'a' + 1)); return; }
+    char ctl[2] = { 0, 0 };                          /* Ctrl+lettre -> code de contrôle (Ctrl+S = 19) */
+    if (ctrl && s[1] == 0 && ((s[0] | 0x20) >= 'a' && (s[0] | 0x20) <= 'z')) { ctl[0] = (char)((s[0] | 0x20) - 'a' + 1); s = ctl; }
+    if (wm_key(s)) return;                           /* vers la fenêtre graphique active */
     push_str(s);
 }
 

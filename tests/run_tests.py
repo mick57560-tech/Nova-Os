@@ -508,6 +508,27 @@ def t_graphics(image, tmpdir, capture):
             vm.click(f[1] + f[3] + 2 - 14, f[2] + 12)
             time.sleep(0.5)
 
+        # ---- éditeur de texte (clavier réel, disposition us pour sendkey) ----
+        vm.cmd("clavier us")
+        vm.cmd("ecrire /essai.txt Première ligne : é è à ç œ")
+        vm.cmd("ajouter /essai.txt ligne deux")
+        vm.cmd("editeur /essai.txt &"); time.sleep(1.5)
+        check("éditeur : fenêtre ouverte par le programme", "Éditeur - /essai.txt" in vm.windows())
+        def keys(*ks):
+            for k in ks: vm.monitor(f"sendkey {k}")
+        keys("down", *["right"] * 5, "shift-x", "shift-y", "up", "left", "z", "end" if False else "ret")
+        keys("ctrl-s"); time.sleep(0.6)
+        out = vm.cmd("cat /essai.txt")
+        expected = "Premièz\nre ligne : é è à ç œ\nligneXY deux\n"   # « è » compte pour UN caractère
+        check("éditeur : flèches (UTF-8), saisie, Entrée, Ctrl+S", out == expected, out)
+        keys("backspace", "ctrl-q"); time.sleep(0.4)
+        check("éditeur : Ctrl+Q refuse de quitter sans enregistrer", "Éditeur - /essai.txt" in vm.windows())
+        keys("ctrl-q"); time.sleep(0.6)
+        out = vm.cmd("cat /essai.txt")
+        check("éditeur : second Ctrl+Q quitte, fichier inchangé", "Éditeur - /essai.txt" not in vm.windows()
+              and out.startswith(expected), out)
+        vm.cmd("clavier fr")
+
         out = vm.cmd("securite", 15)
         check("securite (mode graphique) : 10/10, dont dessiner chez un autre", "10/10" in out, out)
         for t in ("Horloge", "Moniteur système"):

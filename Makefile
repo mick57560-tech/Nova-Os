@@ -21,7 +21,7 @@ $(B)/u $(B)/bin:
 
 $(B)/u/crt0.o: user/crt0.asm | $(B)/u
 	nasm -f elf32 $< -o $@
-$(B)/u/ulib.o: user/ulib.c user/hermes_u.h | $(B)/u
+$(B)/u/ulib.o: user/ulib.c user/hermes_u.h kernel/cp437.h | $(B)/u
 	$(CC) $(UCFLAGS) -c $< -o $@
 $(B)/u/lib.o: kernel/lib.c kernel/hermes.h | $(B)/u
 	$(CC) $(UCFLAGS) -c $< -o $@
@@ -33,7 +33,7 @@ $(B)/bin/%: $(B)/u/%.o $(ULIB) user/user.ld | $(B)/bin
 $(B):
 	mkdir -p $(B)
 
-$(B)/%.o: kernel/%.c kernel/hermes.h | $(B)
+$(B)/%.o: kernel/%.c kernel/hermes.h kernel/cp437.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(B)/%.o: kernel/%.asm | $(B)
