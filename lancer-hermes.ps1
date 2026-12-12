@@ -22,34 +22,65 @@ if (-not $Iso -or -not (Test-Path $Iso)) {
 
 function Trouver-Qemu {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:ProgramFiles\qemu"
-    return Get-Command qemu-system-x86_64 -ErrorAction SilentlyContinue
+                [Environment]::GetEnvironmentVariable("Path", "User")
+    $cmd = Get-Command qemu-system-x86_64 -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    # emplacements habituels, même si QEMU n'est pas dans le PATH
+    foreach ($d in @("$env:ProgramFiles\qemu", "${env:ProgramFiles(x86)}\qemu", "$env:LOCALAPPDATA\Programs\qemu",
+                     "$env:USERPROFILE\scoop\apps\qemu\current", "C:\ProgramData\chocolatey\lib\qemu\tools\qemu")) {
+        $exe = Join-Path $d "qemu-system-x86_64.exe"
+        if (Test-Path $exe) { return $exe }
+    }
+    return $null
 }
 
-$qemu = Trouver-Qemu
-if (-not $qemu) {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Write-Host "winget est absent : installez « App Installer » depuis le Microsoft Store, puis relancez." -ForegroundColor Red
-        exit 1
+function Installer-Qemu {
+    # 1. winget (outil d'installation de Windows)
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        Write-Host "Installation de QEMU avec winget..." -ForegroundColor Cyan
+        winget install --id SoftwareFreedomConservancy.QEMU -e --accept-package-agreements --accept-source-agreements
+        if (Trouver-Qemu) { return }
+        Write-Host "winget n'a pas installé QEMU, autre méthode..." -ForegroundColor Yellow
     }
-    Write-Host "Installation de QEMU (une seule fois)..." -ForegroundColor Cyan
-    winget install --id SoftwareFreedomConservancy.QEMU -e --accept-package-agreements --accept-source-agreements
-    $qemu = Trouver-Qemu
-    if (-not $qemu) {
-        Write-Host "QEMU installé mais introuvable : fermez PowerShell, rouvrez-le et relancez le script." -ForegroundColor Red
-        exit 1
+    # 2. installateur officiel pour Windows (lien donné par qemu.org)
+    try {
+        Write-Host "Téléchargement de l'installateur officiel de QEMU (qemu.weilnetz.de)..." -ForegroundColor Cyan
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $page = Invoke-WebRequest -Uri "https://qemu.weilnetz.de/w64/" -UseBasicParsing
+        $noms = [regex]::Matches($page.Content, 'qemu-w64-setup-(\d{8})\.exe') | ForEach-Object { $_.Value } | Sort-Object -Unique
+        if (-not $noms) { throw "aucun installateur trouvé sur la page" }
+        $nom = ($noms | Sort-Object)[-1]                       # le plus récent (date dans le nom)
+        $dest = Join-Path $env:TEMP $nom
+        Invoke-WebRequest -Uri "https://qemu.weilnetz.de/w64/$nom" -OutFile $dest -UseBasicParsing
+        Write-Host "Installation de $nom (Windows peut demander votre accord)..." -ForegroundColor Cyan
+        Start-Process -FilePath $dest -ArgumentList "/S" -Verb RunAs -Wait
+    } catch {
+        Write-Host "Échec du téléchargement : $($_.Exception.Message)" -ForegroundColor Red
     }
+}
+
+$qemuExe = Trouver-Qemu
+if (-not $qemuExe) {
+    Installer-Qemu
+    $qemuExe = Trouver-Qemu
+}
+if (-not $qemuExe) {
+    Write-Host ""
+    Write-Host "QEMU n'a pas pu être installé automatiquement." -ForegroundColor Red
+    Write-Host "Installez-le à la main : https://qemu.weilnetz.de/w64/  (fichier qemu-w64-setup-....exe)," -ForegroundColor Red
+    Write-Host "puis relancez ce script." -ForegroundColor Red
+    exit 1
 }
 
 # micrologiciel UEFI fourni avec QEMU
-$fw = Join-Path (Split-Path $qemu.Source) "share\edk2-x86_64-code.fd"
+$fw = Join-Path (Split-Path $qemuExe) "share\edk2-x86_64-code.fd"
 if (-not (Test-Path $fw)) {
     Write-Host "Micrologiciel UEFI introuvable dans QEMU : $fw" -ForegroundColor Red
     exit 1
 }
 
 Write-Host "Démarrage d'Hermès OS ($([IO.Path]::GetFileName($Iso)))... fermer la fenêtre pour l'arrêter." -ForegroundColor Green
-& $qemu.Source -m 512 -name "Hermes OS" `
+& $qemuExe -m 512 -name "Hermes OS" `
     -drive "if=pflash,format=raw,readonly=on,file=$fw" `
     -cdrom "$Iso" `
     -nic "user,model=e1000"
