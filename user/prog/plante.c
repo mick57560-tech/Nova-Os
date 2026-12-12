@@ -11,7 +11,10 @@ static NI int code(void)      { *(volatile u8 *)(void *)nul = 0xC3; return 1; } 
 static NI int privilege(void) { __asm__ volatile("cli"); return 1; }
 static NI int port(void)      { __asm__ volatile("outb %%al, $0x64" :: "a"(0xFE)); return 1; }  /* reset ! */
 static NI int divz(void)      { __asm__ volatile("xor %%ecx,%%ecx; div %%ecx" ::: "eax", "ecx", "edx"); return 1; }
-static NI int pile(void)      { volatile char big[1 << 20]; big[0] = 1; return big[0]; }  /* dépasse 64 Kio */
+static NI int pile(void) {                                  /* dépasse la pile de 64 Kio */
+    volatile int i = 0;                     /* indice imprévisible : le compilateur doit garder 1 Mio */
+    volatile char big[1 << 20]; big[i] = 1; return big[i];
+}
 
 static const struct { const char *name; int (*fn)(void); } modes[] = {
     { "nul", nul }, { "noyau", noyau }, { "ecran", ecran }, { "code", code },

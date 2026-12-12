@@ -122,9 +122,26 @@ Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
 Écrire son programme : un fichier dans `user/prog/`, `#include "../hermes_u.h"`,
 une fonction `main`, puis `make installer` le copie dans `/bin`.
 
-## Construire et lancer
+## Compiler sous Windows
+
+Un seul script, `compiler-windows.ps1`, à la racine du projet. Il installe au
+besoin les outils avec `winget` (LLVM, NASM, Python, QEMU), compile tout avec
+`tools/build.py` (sans `make` ni `gcc`), puis peut lancer Hermès dans QEMU :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\compiler-windows.ps1            # compiler
+powershell -ExecutionPolicy Bypass -File .\compiler-windows.ps1 -Lancer    # compiler et lancer (UEFI)
+powershell -ExecutionPolicy Bypass -File .\compiler-windows.ps1 -Lancer -Bios
+```
+
+Résultat : `build\hermes.img` (BIOS) et `build\esp\` (partition EFI : copier le
+dossier `EFI` sur une clé USB formatée en FAT32 pour démarrer un vrai PC en UEFI,
+Secure Boot désactivé).
+
+## Construire et lancer (Linux)
 
 Prérequis : `gcc` (avec `-m32`), `nasm`, `binutils`, `make`, `python3`, `qemu-system-i386`.
+Sans `make` ni `gcc`, `python3 tools/build.py` fait la même chose avec LLVM (clang).
 
 ```bash
 make            # produit build/hermes.img (~50 Ko)
