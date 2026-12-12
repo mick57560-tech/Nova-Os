@@ -122,6 +122,16 @@ Les programmes sont de vrais exécutables (ELF 32 bits) compilés à part
 Écrire son programme : un fichier dans `user/prog/`, `#include "../hermes_u.h"`,
 une fonction `main`, puis `make installer` le copie dans `/bin`.
 
+## Lancer l'ISO sous Windows (sans compiler)
+
+Mettre `lancer-hermes.ps1` dans le même dossier que l'ISO, puis dans PowerShell :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\lancer-hermes.ps1
+```
+
+Le script installe QEMU au besoin (winget) et démarre l'ISO en UEFI dans une fenêtre.
+
 ## Compiler sous Windows
 
 Un seul script, `compiler-windows.ps1`, à la racine du projet. Il installe au
